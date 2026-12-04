@@ -407,7 +407,7 @@ func TestPublish_ErrorsAndMaxMessageSize(t *testing.T) {
 		args := createMockArgsRabbitMqPublisher()
 		args.Client = &mocks.RabbitClientStub{
 			PublishCalled: func(exchange, key string, mandatory, immediate bool, msg amqp.Publishing) error {
-				return rabbitmq.ErrMessageRejected
+				return rabbitmq.ErrClientClosed
 			},
 		}
 
@@ -415,7 +415,7 @@ func TestPublish_ErrorsAndMaxMessageSize(t *testing.T) {
 		require.Nil(t, err)
 
 		err = publisher.PublishTxs(data.BlockTxs{})
-		require.Equal(t, rabbitmq.ErrMessageRejected, err)
+		require.Equal(t, rabbitmq.ErrClientClosed, err)
 	})
 }
 
