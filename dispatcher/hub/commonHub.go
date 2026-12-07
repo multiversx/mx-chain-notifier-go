@@ -54,8 +54,9 @@ func checkArgs(args ArgsCommonHub) error {
 }
 
 // Subscribe is used by a dispatcher to send a dispatcher.SubscribeEvent
-func (ch *commonHub) Subscribe(event data.SubscribeEvent) {
-	ch.subscriptionMapper.MatchSubscribeEvent(event)
+// It returns an error if the subscribe event was rejected
+func (ch *commonHub) Subscribe(event data.SubscribeEvent) error {
+	return ch.subscriptionMapper.MatchSubscribeEvent(event)
 }
 
 // RegisterEvent will send event to a receive-only channel used to register dispatchers
@@ -192,30 +193,31 @@ func (ch *commonHub) PublishStateAccesses(stateAccesses data.BlockStateAccesses)
 	}
 }
 
+// registerDispatcher and unregisterDispatcher log after releasing the hub lock, which Publish also takes,
+// so that a slow log sink cannot stall delivery to every subscriber
 func (ch *commonHub) registerDispatcher(d dispatcher.EventDispatcher) {
 	ch.mutDispatchers.Lock()
-	defer ch.mutDispatchers.Unlock()
+	_, alreadyRegistered := ch.dispatchers[d.GetID()]
+	if !alreadyRegistered {
+		ch.dispatchers[d.GetID()] = d
+	}
+	ch.mutDispatchers.Unlock()
 
-	if _, ok := ch.dispatchers[d.GetID()]; ok {
+	if alreadyRegistered {
 		return
 	}
-
-	ch.dispatchers[d.GetID()] = d
 
 	log.Info("registered new dispatcher", "dispatcherID", d.GetID())
 }
 
 func (ch *commonHub) unregisterDispatcher(d dispatcher.EventDispatcher) {
 	ch.mutDispatchers.Lock()
-	defer ch.mutDispatchers.Unlock()
-
-	if _, ok := ch.dispatchers[d.GetID()]; ok {
-		delete(ch.dispatchers, d.GetID())
-	}
-
-	log.Info("unregistered dispatcher", "dispatcherID", d.GetID())
+	delete(ch.dispatchers, d.GetID())
+	ch.mutDispatchers.Unlock()
 
 	ch.subscriptionMapper.RemoveSubscriptions(d.GetID())
+
+	log.Info("unregistered dispatcher", "dispatcherID", d.GetID())
 }
 
 // Close will close the goroutine and channels

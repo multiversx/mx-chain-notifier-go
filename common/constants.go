@@ -37,6 +37,9 @@ const (
 
 	// BlockStateAccesses defines the subscription event type for block state accesses
 	BlockStateAccesses string = "block_state_accesses"
+
+	// SubscriptionError defines the type of the message sent to a WebSocket client whose subscribe message was rejected
+	SubscriptionError string = "subscription_error"
 )
 
 const (

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 func TestSubscriptionMap_Subscriptions(t *testing.T) {
 	t.Parallel()
 
-	subMap := NewSubscriptionMapper()
+	subMap := NewSubscriptionMapper(0)
 
 	subEvents := generateSubscribeEvents(10)
 
@@ -34,7 +35,7 @@ func TestSubscriptionsMap_ShouldMatchAllForEmptySubscriptionEntry(t *testing.T) 
 
 	entry := data.SubscriptionEntry{}
 
-	subMap := NewSubscriptionMapper()
+	subMap := NewSubscriptionMapper(0)
 
 	require.True(t, subMap.matchLevelFromInput(entry) == MatchAll)
 }
@@ -44,7 +45,7 @@ func TestSubscriptionMapper_MatchSubscribeEventResultsInCorrectSet(t *testing.T)
 
 	subEvents := generateSubscribeEvents(10)
 
-	subMap := NewSubscriptionMapper()
+	subMap := NewSubscriptionMapper(0)
 
 	for _, subEvent := range subEvents {
 		subMap.MatchSubscribeEvent(subEvent)
@@ -101,20 +102,16 @@ func TestSubscriptionMap_MatchSubscribeEventCorrectMatchLevel(t *testing.T) {
 	subEvent := data.SubscribeEvent{
 		SubscriptionEntries: []data.SubscriptionEntry{
 			{
-				EventType: common.BlockEvents,
-				Address:   addr1,
+				Address: addr1,
 			},
 			{
-				EventType:  common.BlockEvents,
 				Address:    addr2,
 				Identifier: "ESDTTransfer",
 			},
 			{
-				EventType:  common.BlockTxs,
 				Identifier: "wrapEGLD",
 			},
 			{
-				EventType:  common.BlockTxs,
 				Address:    addr3,
 				Identifier: "withdraw",
 				Topics:     []string{"1", "2"},
@@ -123,22 +120,88 @@ func TestSubscriptionMap_MatchSubscribeEventCorrectMatchLevel(t *testing.T) {
 		DispatcherID: dispatcherId,
 	}
 
-	subMap := NewSubscriptionMapper()
-	subMap.MatchSubscribeEvent(subEvent)
+	subMap := NewSubscriptionMapper(0)
+	require.Nil(t, subMap.MatchSubscribeEvent(subEvent))
 
-	subs := subMap.Subscriptions()
+	subs := subMap.Subscriptions()[common.PushLogsAndEvents]
+	require.Len(t, subs, 4)
+	require.Equal(t, MatchAddress, subs[0].MatchLevel)
+	require.Equal(t, MatchAddressIdentifier, subs[1].MatchLevel)
+	require.Equal(t, MatchIdentifier, subs[2].MatchLevel)
+	require.Equal(t, MatchTopics, subs[3].MatchLevel)
+}
 
-	require.NotEmpty(t, subs[common.BlockEvents][0])
-	require.True(t, subs[common.BlockEvents][0].MatchLevel == MatchAddress)
+func TestSubscriptionMapper_EquivalentSubscriptionsAreStoredOnce(t *testing.T) {
+	t.Parallel()
 
-	require.NotEmpty(t, subs[common.BlockEvents][1])
-	require.True(t, subs[common.BlockEvents][1].MatchLevel == MatchAddressIdentifier)
+	t.Run("fields ignored by the match level are ignored when deduplicating", func(t *testing.T) {
+		t.Parallel()
 
-	require.NotEmpty(t, subs[common.BlockTxs][0])
-	require.True(t, subs[common.BlockTxs][0].MatchLevel == MatchIdentifier)
+		subMap := NewSubscriptionMapper(0)
+		err := subMap.MatchSubscribeEvent(data.SubscribeEvent{
+			DispatcherID: uuid.New(),
+			SubscriptionEntries: []data.SubscriptionEntry{
+				// match all: an address without the erd tag and no identifier
+				{Address: "junk1"},
+				{Address: "junk2"},
+				{},
+				// match by identifier: the address is not used
+				{Address: "junk3", Identifier: "id"},
+				{Identifier: "id"},
+				// match by address: topics are only used together with an identifier
+				{Address: "erd1", Topics: []string{"t1"}},
+				{Address: "erd1"},
+			},
+		})
+		require.Nil(t, err)
 
-	require.NotEmpty(t, subs[common.BlockTxs][1])
-	require.True(t, subs[common.BlockTxs][1].MatchLevel == MatchTopics)
+		subs := subMap.Subscriptions()[common.PushLogsAndEvents]
+		require.Len(t, subs, 3)
+		require.Equal(t, MatchAll, subs[0].MatchLevel)
+		require.Equal(t, MatchIdentifier, subs[1].MatchLevel)
+		require.Equal(t, MatchAddress, subs[2].MatchLevel)
+	})
+
+	t.Run("event types other than all_events are stored once per event type", func(t *testing.T) {
+		t.Parallel()
+
+		dispatcherID := uuid.New()
+		subMap := NewSubscriptionMapper(0)
+		err := subMap.MatchSubscribeEvent(data.SubscribeEvent{
+			DispatcherID: dispatcherID,
+			SubscriptionEntries: []data.SubscriptionEntry{
+				{EventType: common.BlockEvents, Address: "erd1"},
+				{EventType: common.BlockEvents, Identifier: "id"},
+				{EventType: common.BlockTxs},
+			},
+		})
+		require.Nil(t, err)
+		err = subMap.MatchSubscribeEvent(data.SubscribeEvent{
+			DispatcherID:        dispatcherID,
+			SubscriptionEntries: []data.SubscriptionEntry{{EventType: common.BlockTxs, Address: "erd2"}},
+		})
+		require.Nil(t, err)
+
+		subs := subMap.Subscriptions()
+		require.Len(t, subs[common.BlockEvents], 1)
+		require.Len(t, subs[common.BlockTxs], 1)
+	})
+
+	t.Run("topics are compared as a list", func(t *testing.T) {
+		t.Parallel()
+
+		subMap := NewSubscriptionMapper(0)
+		err := subMap.MatchSubscribeEvent(data.SubscribeEvent{
+			DispatcherID: uuid.New(),
+			SubscriptionEntries: []data.SubscriptionEntry{
+				{Address: "erd1", Identifier: "id", Topics: []string{"ab", "c"}},
+				{Address: "erd1", Identifier: "id", Topics: []string{"a", "bc"}},
+				{Address: "erd1", Identifier: "id", Topics: []string{"a", "bc"}},
+			},
+		})
+		require.Nil(t, err)
+		require.Len(t, subMap.Subscriptions()[common.PushLogsAndEvents], 2)
+	})
 }
 
 func TestSubscriptionMapper_RemoveSubscriptions(t *testing.T) {
@@ -146,7 +209,7 @@ func TestSubscriptionMapper_RemoveSubscriptions(t *testing.T) {
 
 	subEvents := generateSubscribeEvents(10)
 
-	subMap := NewSubscriptionMapper()
+	subMap := NewSubscriptionMapper(0)
 
 	for _, subEvent := range subEvents {
 		subMap.MatchSubscribeEvent(subEvent)
@@ -172,7 +235,7 @@ func TestSubscriptionMapper_IdenticalSubscriptionsAreStoredOnce(t *testing.T) {
 
 	dispatcherID := uuid.New()
 	entry := data.SubscriptionEntry{Address: "erd1", Identifier: "id", Topics: []string{"t"}}
-	subMap := NewSubscriptionMapper()
+	subMap := NewSubscriptionMapper(0)
 
 	subMap.MatchSubscribeEvent(data.SubscribeEvent{DispatcherID: dispatcherID})
 	subMap.MatchSubscribeEvent(data.SubscribeEvent{DispatcherID: dispatcherID})
@@ -197,12 +260,25 @@ func TestSubscriptionMapper_SubscriptionsPerDispatcherAreBounded(t *testing.T) {
 	t.Run("oversized subscribe event is rejected", func(t *testing.T) {
 		t.Parallel()
 
-		subMap := NewSubscriptionMapper()
-		subMap.MatchSubscribeEvent(data.SubscribeEvent{
+		subMap := NewSubscriptionMapper(0)
+		err := subMap.MatchSubscribeEvent(data.SubscribeEvent{
 			DispatcherID:        uuid.New(),
-			SubscriptionEntries: newEntries(0, MaxSubscriptionsPerDispatcher+1),
+			SubscriptionEntries: newEntries(0, DefaultMaxSubscriptionsPerDispatcher+1),
 		})
+		require.ErrorIs(t, err, ErrTooManySubscriptions)
 		require.Empty(t, subMap.Subscriptions())
+	})
+
+	t.Run("duplicate entries in one event do not count against the limit", func(t *testing.T) {
+		t.Parallel()
+
+		entries := newEntries(0, DefaultMaxSubscriptionsPerDispatcher)
+		entries = append(entries, entries...)
+
+		subMap := NewSubscriptionMapper(0)
+		err := subMap.MatchSubscribeEvent(data.SubscribeEvent{DispatcherID: uuid.New(), SubscriptionEntries: entries})
+		require.Nil(t, err)
+		require.Len(t, subMap.Subscriptions()[common.PushLogsAndEvents], DefaultMaxSubscriptionsPerDispatcher)
 	})
 
 	t.Run("limit is enforced across subscribe events", func(t *testing.T) {
@@ -210,24 +286,66 @@ func TestSubscriptionMapper_SubscriptionsPerDispatcherAreBounded(t *testing.T) {
 
 		dispatcherID := uuid.New()
 		otherDispatcherID := uuid.New()
-		subMap := NewSubscriptionMapper()
+		subMap := NewSubscriptionMapper(0)
 
-		subMap.MatchSubscribeEvent(data.SubscribeEvent{DispatcherID: dispatcherID, SubscriptionEntries: newEntries(0, MaxSubscriptionsPerDispatcher-1)})
-		require.Len(t, subMap.Subscriptions()[common.PushLogsAndEvents], MaxSubscriptionsPerDispatcher-1)
+		err := subMap.MatchSubscribeEvent(data.SubscribeEvent{DispatcherID: dispatcherID, SubscriptionEntries: newEntries(0, DefaultMaxSubscriptionsPerDispatcher-1)})
+		require.Nil(t, err)
+		require.Len(t, subMap.Subscriptions()[common.PushLogsAndEvents], DefaultMaxSubscriptionsPerDispatcher-1)
 
 		// would exceed the limit: nothing from this event is stored
-		subMap.MatchSubscribeEvent(data.SubscribeEvent{DispatcherID: dispatcherID, SubscriptionEntries: newEntries(1000, 2)})
-		require.Len(t, subMap.Subscriptions()[common.PushLogsAndEvents], MaxSubscriptionsPerDispatcher-1)
+		err = subMap.MatchSubscribeEvent(data.SubscribeEvent{DispatcherID: dispatcherID, SubscriptionEntries: newEntries(1000, 2)})
+		require.ErrorIs(t, err, ErrTooManySubscriptions)
+		require.Len(t, subMap.Subscriptions()[common.PushLogsAndEvents], DefaultMaxSubscriptionsPerDispatcher-1)
 
 		for i := 0; i < 10; i++ {
-			subMap.MatchSubscribeEvent(data.SubscribeEvent{DispatcherID: dispatcherID, SubscriptionEntries: newEntries(2000+i, 1)})
+			_ = subMap.MatchSubscribeEvent(data.SubscribeEvent{DispatcherID: dispatcherID, SubscriptionEntries: newEntries(2000+i, 1)})
 		}
-		require.Len(t, subMap.Subscriptions()[common.PushLogsAndEvents], MaxSubscriptionsPerDispatcher)
+		require.Len(t, subMap.Subscriptions()[common.PushLogsAndEvents], DefaultMaxSubscriptionsPerDispatcher)
+
+		// re-sending a subscription the dispatcher already holds is accepted
+		err = subMap.MatchSubscribeEvent(data.SubscribeEvent{DispatcherID: dispatcherID, SubscriptionEntries: newEntries(0, 1)})
+		require.Nil(t, err)
 
 		// the limit is per dispatcher
-		subMap.MatchSubscribeEvent(data.SubscribeEvent{DispatcherID: otherDispatcherID})
-		require.Len(t, subMap.Subscriptions()[common.PushLogsAndEvents], MaxSubscriptionsPerDispatcher+1)
+		err = subMap.MatchSubscribeEvent(data.SubscribeEvent{DispatcherID: otherDispatcherID})
+		require.Nil(t, err)
+		require.Len(t, subMap.Subscriptions()[common.PushLogsAndEvents], DefaultMaxSubscriptionsPerDispatcher+1)
 	})
+
+	t.Run("configured limit is used", func(t *testing.T) {
+		t.Parallel()
+
+		subMap := NewSubscriptionMapper(3)
+		err := subMap.MatchSubscribeEvent(data.SubscribeEvent{DispatcherID: uuid.New(), SubscriptionEntries: newEntries(0, 4)})
+		require.ErrorIs(t, err, ErrTooManySubscriptions)
+
+		err = subMap.MatchSubscribeEvent(data.SubscribeEvent{DispatcherID: uuid.New(), SubscriptionEntries: newEntries(0, 3)})
+		require.Nil(t, err)
+		require.Len(t, subMap.Subscriptions()[common.PushLogsAndEvents], 3)
+	})
+}
+
+func TestSubscriptionMapper_OversizedEntryIsRejected(t *testing.T) {
+	t.Parallel()
+
+	subMap := NewSubscriptionMapper(0)
+	dispatcherID := uuid.New()
+
+	err := subMap.MatchSubscribeEvent(data.SubscribeEvent{
+		DispatcherID: dispatcherID,
+		SubscriptionEntries: []data.SubscriptionEntry{
+			{Identifier: "id"},
+			{Address: "erd1", Identifier: "id", Topics: []string{strings.Repeat("a", MaxSubscriptionEntrySize)}},
+		},
+	})
+	require.ErrorIs(t, err, ErrSubscriptionEntryTooLarge)
+	require.Empty(t, subMap.Subscriptions())
+
+	err = subMap.MatchSubscribeEvent(data.SubscribeEvent{
+		DispatcherID:        dispatcherID,
+		SubscriptionEntries: []data.SubscriptionEntry{{Identifier: strings.Repeat("a", MaxSubscriptionEntrySize)}},
+	})
+	require.Nil(t, err)
 }
 
 func generateSubscribeEvents(num int) []data.SubscribeEvent {

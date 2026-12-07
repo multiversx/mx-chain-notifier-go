@@ -41,7 +41,7 @@ func NewTestNotifierWithWS(cfg config.MainConfig) (*testNotifier, error) {
 
 	args := hub.ArgsCommonHub{
 		Filter:             filters.NewDefaultFilter(),
-		SubscriptionMapper: dispatcher.NewSubscriptionMapper(),
+		SubscriptionMapper: dispatcher.NewSubscriptionMapper(cfg.WSSubscribers.MaxSubscriptionsPerConnection),
 	}
 	commonHub, err := hub.NewCommonHub(args)
 	if err != nil {
@@ -79,9 +79,10 @@ func NewTestNotifierWithWS(cfg config.MainConfig) (*testNotifier, error) {
 		return nil, err
 	}
 	wsHandlerArgs := ws.ArgsWebSocketProcessor{
-		Dispatcher: commonHub,
-		Upgrader:   upgrader,
-		Marshaller: marshaller,
+		Dispatcher:     commonHub,
+		Upgrader:       upgrader,
+		Marshaller:     marshaller,
+		MaxConnections: cfg.WSSubscribers.MaxConnections,
 	}
 	wsHandler, err := ws.NewWebSocketProcessor(wsHandlerArgs)
 	if err != nil {

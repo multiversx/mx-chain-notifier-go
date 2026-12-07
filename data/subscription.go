@@ -25,3 +25,8 @@ type Subscription struct {
 	EventType    string
 	DispatcherID uuid.UUID
 }
+
+// SubscriptionError holds the reason a subscribe message was rejected
+type SubscriptionError struct {
+	Error string `json:"error"`
+}

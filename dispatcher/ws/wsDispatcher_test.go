@@ -155,6 +155,62 @@ func TestReadPump(t *testing.T) {
 	assert.True(t, wasCalled)
 }
 
+func TestReadPump_RejectedSubscribeEventIsReportedToClient(t *testing.T) {
+	t.Parallel()
+
+	readMessages := func(messages ...string) func() (int, []byte, error) {
+		idx := 0
+		return func() (int, []byte, error) {
+			if idx >= len(messages) {
+				return 0, nil, errors.New("connection closed")
+			}
+			idx++
+			return 0, []byte(messages[idx-1]), nil
+		}
+	}
+
+	t.Run("rejected subscribe event sends a subscription error", func(t *testing.T) {
+		t.Parallel()
+
+		args := createMockWSDispatcherArgs()
+		subscribeErr := errors.New("too many subscriptions")
+		args.Dispatcher = &mocks.HubStub{
+			SubscribeCalled: func(event data.SubscribeEvent) error {
+				return subscribeErr
+			},
+		}
+		args.Conn = &mocks.WSConnStub{ReadMessageCalled: readMessages(`{"subscriptionEntries":[]}`)}
+
+		wd, err := ws.NewTestWSDispatcher(args)
+		require.Nil(t, err)
+
+		wd.ReadPump()
+
+		errorBytes, _ := json.Marshal(&data.SubscriptionError{Error: subscribeErr.Error()})
+		expected, _ := json.Marshal(&data.WebSocketEvent{
+			Type: common.SubscriptionError,
+			Data: errorBytes,
+		})
+		require.Equal(t, expected, wd.ReadSendChannel())
+		require.Contains(t, string(expected), `"type":"subscription_error"`)
+	})
+
+	t.Run("accepted subscribe event sends nothing", func(t *testing.T) {
+		t.Parallel()
+
+		args := createMockWSDispatcherArgs()
+		args.Conn = &mocks.WSConnStub{ReadMessageCalled: readMessages(`{"subscriptionEntries":[]}`)}
+
+		wd, err := ws.NewTestWSDispatcher(args)
+		require.Nil(t, err)
+
+		wd.ReadPump()
+
+		// the send channel is closed by ReadPump and holds nothing
+		require.Nil(t, wd.ReadSendChannel())
+	})
+}
+
 func TestPushEvents(t *testing.T) {
 	t.Parallel()
 

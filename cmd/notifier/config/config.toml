@@ -66,6 +66,18 @@
     Username = ""
     Password = ""
 
+[WSSubscribers]
+    # Limits for clients that subscribe to events over WebSocket, on the /hub/ws route of the ConnectorApi web server.
+    # A value of 0, or a missing value, selects the default shown here.
+
+    # Maximum number of WebSocket subscriber connections open at the same time.
+    # A connection over the limit is refused with HTTP 503 before the WebSocket upgrade.
+    MaxConnections = 1000
+
+    # Maximum number of distinct subscriptions a single connection can hold.
+    # A subscribe message that would exceed it is rejected entirely, and the client receives a "subscription_error" message.
+    MaxSubscriptionsPerConnection = 100
+
 [Redis]
     # The url used to connect to a pubsub server
     Url = "redis://localhost:6379/0"

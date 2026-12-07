@@ -34,7 +34,7 @@ type Hub interface {
 type Dispatcher interface {
 	RegisterEvent(event EventDispatcher)
 	UnregisterEvent(event EventDispatcher)
-	Subscribe(event data.SubscribeEvent)
+	Subscribe(event data.SubscribeEvent) error
 	IsInterfaceNil() bool
 }
 
@@ -63,7 +63,7 @@ type WSUpgrader interface {
 
 // SubscriptionMapperHandler defines the behaviour of a subscription mapper
 type SubscriptionMapperHandler interface {
-	MatchSubscribeEvent(event data.SubscribeEvent)
+	MatchSubscribeEvent(event data.SubscribeEvent) error
 	RemoveSubscriptions(dispatcherID uuid.UUID)
 	Subscriptions() map[string][]data.Subscription
 	IsInterfaceNil() bool

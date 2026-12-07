@@ -18,7 +18,7 @@ import (
 func createMockCommonHubArgs() ArgsCommonHub {
 	return ArgsCommonHub{
 		Filter:             filters.NewDefaultFilter(),
-		SubscriptionMapper: dispatcher.NewSubscriptionMapper(),
+		SubscriptionMapper: dispatcher.NewSubscriptionMapper(0),
 	}
 }
 

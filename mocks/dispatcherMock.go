@@ -57,8 +57,8 @@ func (d *DispatcherMock) StateAccessesEvent(event data.BlockStateAccesses) {
 }
 
 // Subscribe -
-func (d *DispatcherMock) Subscribe(event data.SubscribeEvent) {
-	d.hub.Subscribe(event)
+func (d *DispatcherMock) Subscribe(event data.SubscribeEvent) error {
+	return d.hub.Subscribe(event)
 }
 
 // Register -

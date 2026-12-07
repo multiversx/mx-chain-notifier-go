@@ -353,7 +353,32 @@ func (wd *websocketDispatcher) trySendSubscribeEvent(eventBytes []byte) {
 		return
 	}
 	subscribeEvent.DispatcherID = wd.id
-	wd.dispatcher.Subscribe(subscribeEvent)
+	err = wd.dispatcher.Subscribe(subscribeEvent)
+	if err != nil {
+		wd.sendSubscriptionError(err)
+	}
+}
+
+// sendSubscriptionError tells the client that its subscribe message was rejected, so it does not
+// wait for events it will never receive
+func (wd *websocketDispatcher) sendSubscriptionError(subscribeErr error) {
+	errorBytes, err := wd.marshaller.Marshal(&data.SubscriptionError{Error: subscribeErr.Error()})
+	if err != nil {
+		log.Error("failure marshalling subscription error", "err", err.Error())
+		return
+	}
+
+	wsEvent := &data.WebSocketEvent{
+		Type: common.SubscriptionError,
+		Data: errorBytes,
+	}
+	wsEventBytes, err := wd.marshaller.Marshal(wsEvent)
+	if err != nil {
+		log.Error("failure marshalling subscription error", "err", err.Error())
+		return
+	}
+
+	wd.trySend(wsEventBytes)
 }
 
 // closeConn closes the underlying connection. Closing an already closed
