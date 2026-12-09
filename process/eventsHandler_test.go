@@ -1102,3 +1102,141 @@ func TestHandleSaveBlockEvents_CheckFailureShouldNotPublishAnything(t *testing.T
 	require.Equal(t, "hash", checkedMessages.EventsWithOrder.Hash)
 	require.Equal(t, uint64(7), checkedMessages.StateAccesses.Nonce)
 }
+
+type publisherStubWithBroadcastFunc struct {
+	mocks.PublisherStub
+	broadcastFunc func(events data.BlockEvents) error
+}
+
+func (ps *publisherStubWithBroadcastFunc) Broadcast(events data.BlockEvents) error {
+	return ps.broadcastFunc(events)
+}
+
+func TestHandleEvents_ReleaseProcessedMarkerShouldRetryUntilItSucceeds(t *testing.T) {
+	t.Parallel()
+
+	expectedErr := errors.New("publish failed")
+	headerHash := []byte("headerHash")
+	markerKey := hex.EncodeToString(headerHash)
+
+	locker := mocks.NewLockerMock()
+	locker.FailNextUnlocks(markerKey, 2)
+
+	args := createMockEventsHandlerArgs()
+	args.CheckDuplicates = true
+	args.Locker = locker
+	args.Publisher = &publisherStubWithError{err: expectedErr}
+	args.EventsInterceptor = &mocks.EventsInterceptorStub{
+		ProcessBlockEventsCalled: func(eventsData *data.ArgsSaveBlockData) (*data.InterceptorBlockData, error) {
+			return &data.InterceptorBlockData{
+				Hash:   "hash",
+				Header: &block.HeaderV2{Header: &block.Header{}},
+			}, nil
+		},
+	}
+
+	eventsHandler, err := process.NewEventsHandler(args)
+	require.Nil(t, err)
+
+	err = eventsHandler.HandleSaveBlockEvents(data.ArgsSaveBlockData{
+		HeaderHash: headerHash,
+		Header:     &block.HeaderV2{Header: &block.Header{}},
+	})
+	require.Equal(t, expectedErr, err)
+	require.Equal(t, 3, locker.NumUnlockCalls(markerKey))
+	require.False(t, locker.HasKey(markerKey))
+}
+
+func TestHandleSaveBlockEventsV3_FailedMarkerReleaseShouldNotLoseExecutionResults(t *testing.T) {
+	t.Parallel()
+
+	expectedErr := errors.New("publish failed")
+	header := &block.HeaderV3{ShardID: 2}
+	headerHash := []byte("proposedHeaderHash")
+	batchLockKey := "v3batchlock_" + hex.EncodeToString(headerHash)
+
+	// the publish of the second execution result fails once, and so does the first attempt to
+	// release its processed marker
+	locker := mocks.NewLockerMock()
+	locker.FailNextUnlocks("execHash2", 1)
+
+	publishedHashes := make([]string, 0)
+	failedOnce := false
+	args := createMockEventsHandlerArgs()
+	args.CheckDuplicates = true
+	args.Locker = locker
+	args.Publisher = &publisherStubWithBroadcastFunc{
+		broadcastFunc: func(events data.BlockEvents) error {
+			publishedHashes = append(publishedHashes, events.Hash)
+			if events.Hash == "execHash2" && !failedOnce {
+				failedOnce = true
+				return expectedErr
+			}
+
+			return nil
+		},
+	}
+	args.EventsInterceptor = &mocks.EventsInterceptorStub{
+		ProcessBlockEventsV3Called: func(eventsData *data.ArgsSaveBlockData) ([]*data.InterceptorBlockData, error) {
+			return []*data.InterceptorBlockData{
+				{Hash: "execHash1", Header: header, Nonce: 1},
+				{Hash: "execHash2", Header: header, Nonce: 2},
+				{Hash: "execHash3", Header: header, Nonce: 3},
+			}, nil
+		},
+	}
+
+	eventsHandler, err := process.NewEventsHandler(args)
+	require.Nil(t, err)
+
+	blockData := data.ArgsSaveBlockData{
+		HeaderHash: headerHash,
+		Header:     header,
+	}
+
+	err = eventsHandler.HandleSaveBlockEvents(blockData)
+	require.Equal(t, expectedErr, err)
+	require.Equal(t, []string{"execHash1", "execHash2"}, publishedHashes)
+	require.Equal(t, 2, locker.NumUnlockCalls("execHash2"))
+	require.False(t, locker.HasKey("execHash2"))
+	require.True(t, locker.HasKey("execHash1"))
+	require.False(t, locker.HasKey(batchLockKey))
+
+	// the retry skips the published result, and publishes the failed one and the one after it
+	err = eventsHandler.HandleSaveBlockEvents(blockData)
+	require.Nil(t, err)
+	require.Equal(t, []string{"execHash1", "execHash2", "execHash2", "execHash3"}, publishedHashes)
+}
+
+func TestHandleSaveBlockEventsV3_FailedBatchLockReleaseShouldRetryUntilItSucceeds(t *testing.T) {
+	t.Parallel()
+
+	header := &block.HeaderV3{ShardID: 2}
+	headerHash := []byte("proposedHeaderHash")
+	batchLockKey := "v3batchlock_" + hex.EncodeToString(headerHash)
+
+	locker := mocks.NewLockerMock()
+	locker.FailNextUnlocks(batchLockKey, 2)
+
+	args := createMockEventsHandlerArgs()
+	args.CheckDuplicates = true
+	args.Locker = locker
+	args.EventsInterceptor = &mocks.EventsInterceptorStub{
+		ProcessBlockEventsV3Called: func(eventsData *data.ArgsSaveBlockData) ([]*data.InterceptorBlockData, error) {
+			return []*data.InterceptorBlockData{
+				{Hash: "execHash1", Header: header, Nonce: 1},
+			}, nil
+		},
+	}
+
+	eventsHandler, err := process.NewEventsHandler(args)
+	require.Nil(t, err)
+
+	err = eventsHandler.HandleSaveBlockEvents(data.ArgsSaveBlockData{
+		HeaderHash: headerHash,
+		Header:     header,
+	})
+	require.Nil(t, err)
+	require.Equal(t, 3, locker.NumUnlockCalls(batchLockKey))
+	require.False(t, locker.HasKey(batchLockKey))
+}

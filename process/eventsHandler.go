@@ -445,11 +445,7 @@ func (eh *eventsHandler) tryCheckProcessedWithRetry(id, blockHash string) bool {
 
 		hasConnection := eh.locker.HasConnection(context.Background())
 		log.Error("failed to check event in locker", "error", err.Error(), "has connection", hasConnection)
-		if !hasConnection {
-			time.Sleep(reconnectRetryDuration)
-		} else {
-			time.Sleep(setRetryDuration)
-		}
+		waitBeforeLockerRetry(hasConnection)
 	}
 
 	log.Trace("locker", "event", id, "block hash", blockHash, "succeeded", setSuccessful)
@@ -465,10 +461,7 @@ func (eh *eventsHandler) releaseProcessedMarker(id, blockHash string) {
 	}
 
 	key := getPrefixLockerKey(id) + blockHash
-	err := eh.locker.Unlock(context.Background(), key)
-	if err != nil {
-		log.Error("failed to release processed marker", "event", id, "block hash", blockHash, "error", err.Error())
-	}
+	eh.unlockWithRetry(key, "processed marker")
 }
 
 func (eh *eventsHandler) tryLockV3BatchWithRetry(key string) bool {
@@ -483,21 +476,44 @@ func (eh *eventsHandler) tryLockV3BatchWithRetry(key string) bool {
 
 		hasConnection := eh.locker.HasConnection(context.Background())
 		log.Error("failed to acquire v3 batch lock", "error", err.Error(), "has connection", hasConnection)
-		if !hasConnection {
-			time.Sleep(reconnectRetryDuration)
-		} else {
-			time.Sleep(setRetryDuration)
-		}
+		waitBeforeLockerRetry(hasConnection)
 	}
 
 	return acquired
 }
 
 func (eh *eventsHandler) unlockV3Batch(key string) {
-	err := eh.locker.Unlock(context.Background(), key)
-	if err != nil {
-		log.Error("failed to release v3 batch lock", "error", err.Error(), "key", key)
+	eh.unlockWithRetry(key, "v3 batch lock")
+}
+
+// unlockWithRetry deletes the provided key from the locker, retrying until it succeeds. Giving up is
+// not an option: a processed marker that is left behind makes the retry of a failed block be
+// skipped as a duplicate, and a v3 batch lock that is left behind makes the retries of the batch
+// be skipped as already being processed. In both cases events would be lost.
+func (eh *eventsHandler) unlockWithRetry(key string, description string) {
+	for {
+		err := eh.locker.Unlock(context.Background(), key)
+		if err == nil {
+			return
+		}
+
+		hasConnection := eh.locker.HasConnection(context.Background())
+		log.Error("failed to release "+description+", will retry",
+			"key", key,
+			"error", err.Error(),
+			"has connection", hasConnection,
+		)
+		waitBeforeLockerRetry(hasConnection)
 	}
+}
+
+func waitBeforeLockerRetry(hasConnection bool) {
+	if !hasConnection {
+		time.Sleep(reconnectRetryDuration)
+		return
+	}
+
+	time.Sleep(setRetryDuration)
 }
 
 func getPrefixLockerKey(id string) string {
