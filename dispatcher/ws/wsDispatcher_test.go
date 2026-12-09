@@ -14,6 +14,7 @@ import (
 	"github.com/multiversx/mx-chain-core-go/data/transaction"
 	"github.com/multiversx/mx-chain-notifier-go/common"
 	"github.com/multiversx/mx-chain-notifier-go/data"
+	"github.com/multiversx/mx-chain-notifier-go/dispatcher"
 	"github.com/multiversx/mx-chain-notifier-go/dispatcher/ws"
 	"github.com/multiversx/mx-chain-notifier-go/mocks"
 	"github.com/stretchr/testify/assert"
@@ -356,4 +357,42 @@ func TestBlockEventsWithOrder(t *testing.T) {
 	eventsData := wd.ReadSendChannel()
 
 	require.Equal(t, expectedEventBytes, eventsData)
+}
+
+func TestPushEvents_MessageOverMaxSizeIsNotSent(t *testing.T) {
+	t.Parallel()
+
+	events := []data.Event{{Address: "addr1", Identifier: "id1"}}
+	eventBytes, _ := json.Marshal(events)
+	expectedMessage, _ := json.Marshal(&data.WebSocketEvent{Type: common.PushLogsAndEvents, Data: eventBytes})
+
+	t.Run("message at the max size is sent as one message", func(t *testing.T) {
+		t.Parallel()
+
+		args := createMockWSDispatcherArgs()
+		args.MaxPushMessageSize = uint64(len(expectedMessage))
+		wd, err := ws.NewTestWSDispatcher(args)
+		require.Nil(t, err)
+
+		err = wd.PushEvents(events)
+		require.Nil(t, err)
+		require.Equal(t, expectedMessage, wd.ReadSendChannel())
+	})
+
+	t.Run("message over the max size returns error and sends nothing", func(t *testing.T) {
+		t.Parallel()
+
+		args := createMockWSDispatcherArgs()
+		args.MaxPushMessageSize = uint64(len(expectedMessage) - 1)
+		wd, err := ws.NewTestWSDispatcher(args)
+		require.Nil(t, err)
+
+		message, err := wd.PreparePushEvents(events)
+		require.ErrorIs(t, err, dispatcher.ErrPushMessageTooLarge)
+		require.Nil(t, message)
+
+		err = wd.PushEvents(events)
+		require.ErrorIs(t, err, dispatcher.ErrPushMessageTooLarge)
+		require.Equal(t, 0, wd.NumPendingMessages())
+	})
 }

@@ -13,7 +13,11 @@ import (
 // EventDispatcher defines the behaviour of a event dispatcher component
 type EventDispatcher interface {
 	GetID() uuid.UUID
-	PushEvents(events []data.Event)
+	// PreparePushEvents builds the message with the events of a block for this subscriber, without sending it.
+	// It returns ErrPushMessageTooLarge if the message is larger than the max message size
+	PreparePushEvents(events []data.Event) ([]byte, error)
+	// SendPushEvents sends a message built by PreparePushEvents
+	SendPushEvents(message []byte)
 	RevertEvent(event data.RevertBlock)
 	FinalizedEvent(event data.FinalizedBlock)
 	TxsEvent(event data.BlockTxs)

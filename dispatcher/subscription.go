@@ -71,9 +71,12 @@ type SubscriptionMapper struct {
 // maxSubscriptionsPerDispatcher distinct subscriptions; 0 selects DefaultMaxSubscriptionsPerDispatcher
 func NewSubscriptionMapper(maxSubscriptionsPerDispatcher uint32) *SubscriptionMapper {
 	maxSubscriptions := int(maxSubscriptionsPerDispatcher)
-	if maxSubscriptions == 0 {
+	if maxSubscriptions <= 0 {
 		maxSubscriptions = DefaultMaxSubscriptionsPerDispatcher
+		log.Warn("WSSubscribers.MaxSubscriptionsPerConnection is not set, using the default",
+			"max subscriptions per connection", maxSubscriptions)
 	}
+	log.Info("websocket subscribers limit", "max subscriptions per connection", maxSubscriptions)
 
 	return &SubscriptionMapper{
 		rwMut:                         sync.RWMutex{},

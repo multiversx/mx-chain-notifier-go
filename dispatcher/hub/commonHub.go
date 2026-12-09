@@ -71,9 +71,19 @@ func (ch *commonHub) UnregisterEvent(event dispatcher.EventDispatcher) {
 
 // Publish will publish logs and events to dispatcher
 func (ch *commonHub) Publish(blockEvents data.BlockEvents) {
+	err := ch.publishEvents(blockEvents)
+	if err != nil {
+		log.Error("failed to publish block events to subscribers", "block hash", blockEvents.Hash, "err", err.Error())
+	}
+}
+
+// publishEvents sends each dispatcher a single message with the events that match its subscriptions. All the
+// messages are built before any is sent, so that if one of them cannot be built, for example because it is too
+// large, no dispatcher receives the block and the error is returned
+func (ch *commonHub) publishEvents(blockEvents data.BlockEvents) error {
 	subscriptions := ch.subscriptionMapper.Subscriptions()[common.PushLogsAndEvents]
 	if len(subscriptions) == 0 {
-		return
+		return nil
 	}
 
 	// group subscriptions by dispatcher so that each dispatcher gets a single
@@ -106,11 +116,22 @@ func (ch *commonHub) Publish(blockEvents data.BlockEvents) {
 	}
 	ch.mutDispatchers.RUnlock()
 
-	// delivery happens outside the lock so a slow or stuck subscriber can
-	// never block registration/unregistration of other dispatchers
+	// messages are built and delivered outside the lock so a slow or stuck subscriber
+	// can never block registration/unregistration of other dispatchers
+	messages := make([][]byte, 0, len(targets))
 	for _, t := range targets {
-		t.d.PushEvents(t.events)
+		message, err := t.d.PreparePushEvents(t.events)
+		if err != nil {
+			return err
+		}
+		messages = append(messages, message)
 	}
+
+	for i, t := range targets {
+		t.d.SendPushEvents(messages[i])
+	}
+
+	return nil
 }
 
 func (ch *commonHub) matchAnySubscription(subs []data.Subscription, event data.Event) bool {

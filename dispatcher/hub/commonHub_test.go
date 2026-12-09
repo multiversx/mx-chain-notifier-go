@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"encoding/json"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -364,7 +365,7 @@ func TestCommonHub_PublishDoesNotBlockRegistrationWhenSubscriberIsStuck(t *testi
 
 	stuckDispatcher := &mocks.DispatcherStub{
 		GetIDCalled: func() uuid.UUID { return stuckID },
-		PushEventsCalled: func(events []data.Event) {
+		SendPushEventsCalled: func(_ []byte) {
 			close(stuckReached)
 			<-stuckBlock
 		},
@@ -418,7 +419,9 @@ func TestCommonHub_PublishPushesOncePerDispatcher(t *testing.T) {
 		GetIDCalled: func() uuid.UUID {
 			return dispatcherID
 		},
-		PushEventsCalled: func(events []data.Event) {
+		SendPushEventsCalled: func(message []byte) {
+			var events []data.Event
+			require.Nil(t, json.Unmarshal(message, &events))
 			pushed = append(pushed, events)
 		},
 	})
@@ -466,4 +469,61 @@ func getEvents() data.BlockEvents {
 			},
 		},
 	}
+}
+
+func TestCommonHub_PublishSendsNothingIfOneMessageIsTooLarge(t *testing.T) {
+	t.Parallel()
+
+	args := createMockCommonHubArgs()
+	hub, err := NewCommonHub(args)
+	require.Nil(t, err)
+
+	numSent := 0
+	okID := uuid.New()
+	tooLargeID := uuid.New()
+	hub.registerDispatcher(&mocks.DispatcherStub{
+		GetIDCalled: func() uuid.UUID { return okID },
+		SendPushEventsCalled: func(_ []byte) {
+			numSent++
+		},
+	})
+	hub.registerDispatcher(&mocks.DispatcherStub{
+		GetIDCalled: func() uuid.UUID { return tooLargeID },
+		PreparePushEventsCalled: func(_ []data.Event) ([]byte, error) {
+			return nil, dispatcher.ErrPushMessageTooLarge
+		},
+		SendPushEventsCalled: func(_ []byte) {
+			numSent++
+		},
+	})
+	_ = hub.Subscribe(data.SubscribeEvent{DispatcherID: okID})
+	_ = hub.Subscribe(data.SubscribeEvent{DispatcherID: tooLargeID})
+
+	err = hub.publishEvents(getEvents())
+	require.ErrorIs(t, err, dispatcher.ErrPushMessageTooLarge)
+	require.Equal(t, 0, numSent)
+}
+
+func TestCommonHub_PublishSendsToAllIfAllMessagesFit(t *testing.T) {
+	t.Parallel()
+
+	args := createMockCommonHubArgs()
+	hub, err := NewCommonHub(args)
+	require.Nil(t, err)
+
+	numSent := 0
+	for i := 0; i < 3; i++ {
+		id := uuid.New()
+		hub.registerDispatcher(&mocks.DispatcherStub{
+			GetIDCalled: func() uuid.UUID { return id },
+			SendPushEventsCalled: func(_ []byte) {
+				numSent++
+			},
+		})
+		_ = hub.Subscribe(data.SubscribeEvent{DispatcherID: id})
+	}
+
+	err = hub.publishEvents(getEvents())
+	require.Nil(t, err)
+	require.Equal(t, 3, numSent)
 }

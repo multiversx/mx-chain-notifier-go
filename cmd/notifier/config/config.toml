@@ -68,7 +68,8 @@
 
 [WSSubscribers]
     # Limits for clients that subscribe to events over WebSocket, on the /hub/ws route of the ConnectorApi web server.
-    # A value of 0, or a missing value, selects the default shown here.
+    # A value of 0, or a missing value, selects the default shown here, and a warning is logged at startup.
+    # The limits in effect are logged at startup as well.
 
     # Maximum number of WebSocket subscriber connections open at the same time.
     # A connection over the limit is refused with HTTP 503 before the WebSocket upgrade.
@@ -88,6 +89,11 @@
     # Maximum number of distinct subscriptions a single connection can hold.
     # A subscribe message that would exceed it is rejected entirely, and the client receives a "subscription_error" message.
     MaxSubscriptionsPerConnection = 100
+
+    # Maximum size of the message with the events of one block sent to one connection. Each connection receives
+    # the events of a block in a single message. If the message for any connection is larger, the block is not
+    # sent to any connection and the publish fails, so the block is not delivered until the limit is raised.
+    MaxPushMessageSizeInBytes = 16777216
 
 [Redis]
     # The url used to connect to a pubsub server

@@ -33,6 +33,9 @@ type ArgsWebSocketProcessor struct {
 	// ClientAddressHeader is the header, set by a trusted reverse proxy, that holds the client address, such as
 	// X-Forwarded-For or X-Real-IP. Empty means the address of the TCP peer is used
 	ClientAddressHeader string
+	// MaxPushMessageSize is the max size of the events message of one block sent to one subscriber;
+	// 0 selects DefaultMaxPushMessageSize
+	MaxPushMessageSize uint64
 }
 
 type websocketProcessor struct {
@@ -42,6 +45,7 @@ type websocketProcessor struct {
 	maxConnections           int
 	maxConnectionsPerAddress int
 	clientAddressHeader      string
+	maxPushMessageSize       uint64
 
 	mutConnections        sync.Mutex
 	numConnections        int
@@ -58,11 +62,27 @@ func NewWebSocketProcessor(args ArgsWebSocketProcessor) (*websocketProcessor, er
 	maxConnections := int(args.MaxConnections)
 	if maxConnections <= 0 {
 		maxConnections = DefaultMaxConnections
+		log.Warn("WSSubscribers.MaxConnections is not set, using the default", "max connections", maxConnections)
 	}
 	maxConnectionsPerAddress := int(args.MaxConnectionsPerAddress)
 	if maxConnectionsPerAddress <= 0 {
 		maxConnectionsPerAddress = DefaultMaxConnectionsPerAddress
+		log.Warn("WSSubscribers.MaxConnectionsPerAddress is not set, using the default",
+			"max connections per address", maxConnectionsPerAddress)
 	}
+	maxPushMessageSize := args.MaxPushMessageSize
+	if maxPushMessageSize == 0 {
+		maxPushMessageSize = DefaultMaxPushMessageSize
+		log.Warn("WSSubscribers.MaxPushMessageSizeInBytes is not set, using the default",
+			"max push message size", maxPushMessageSize)
+	}
+	clientAddressHeader := strings.TrimSpace(args.ClientAddressHeader)
+	log.Info("websocket subscribers limits",
+		"max connections", maxConnections,
+		"max connections per address", maxConnectionsPerAddress,
+		"client address header", clientAddressHeader,
+		"max push message size", maxPushMessageSize,
+	)
 
 	return &websocketProcessor{
 		dispatcher:               args.Dispatcher,
@@ -70,7 +90,8 @@ func NewWebSocketProcessor(args ArgsWebSocketProcessor) (*websocketProcessor, er
 		marshaller:               args.Marshaller,
 		maxConnections:           maxConnections,
 		maxConnectionsPerAddress: maxConnectionsPerAddress,
-		clientAddressHeader:      strings.TrimSpace(args.ClientAddressHeader),
+		clientAddressHeader:      clientAddressHeader,
+		maxPushMessageSize:       maxPushMessageSize,
 		connectionsPerAddress:    make(map[string]int),
 	}, nil
 }
@@ -114,9 +135,10 @@ func (wh *websocketProcessor) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 
 	args := argsWebSocketDispatcher{
-		Dispatcher: wh.dispatcher,
-		Conn:       conn,
-		Marshaller: wh.marshaller,
+		Dispatcher:         wh.dispatcher,
+		Conn:               conn,
+		Marshaller:         wh.marshaller,
+		MaxPushMessageSize: wh.maxPushMessageSize,
 	}
 	wsDispatcher, err := newWebSocketDispatcher(args)
 	if err != nil {

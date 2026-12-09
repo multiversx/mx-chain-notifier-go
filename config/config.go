@@ -53,6 +53,7 @@ type WSSubscribersConfig struct {
 	MaxConnectionsPerAddress      uint32
 	ClientAddressHeader           string
 	MaxSubscriptionsPerConnection uint32
+	MaxPushMessageSizeInBytes     uint64
 }
 
 // APIRoutesConfig holds the configuration related to Rest API routes

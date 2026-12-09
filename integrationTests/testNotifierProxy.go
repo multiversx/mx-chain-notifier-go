@@ -85,6 +85,7 @@ func NewTestNotifierWithWS(cfg config.MainConfig) (*testNotifier, error) {
 		MaxConnections:           cfg.WSSubscribers.MaxConnections,
 		MaxConnectionsPerAddress: cfg.WSSubscribers.MaxConnectionsPerAddress,
 		ClientAddressHeader:      cfg.WSSubscribers.ClientAddressHeader,
+		MaxPushMessageSize:       cfg.WSSubscribers.MaxPushMessageSizeInBytes,
 	}
 	wsHandler, err := ws.NewWebSocketProcessor(wsHandlerArgs)
 	if err != nil {

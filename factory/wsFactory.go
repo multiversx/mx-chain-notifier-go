@@ -52,6 +52,7 @@ func createWSHandler(
 		MaxConnections:           wsSubscribersConfig.MaxConnections,
 		MaxConnectionsPerAddress: wsSubscribersConfig.MaxConnectionsPerAddress,
 		ClientAddressHeader:      wsSubscribersConfig.ClientAddressHeader,
+		MaxPushMessageSize:       wsSubscribersConfig.MaxPushMessageSizeInBytes,
 	}
 	return ws.NewWebSocketProcessor(args)
 }
