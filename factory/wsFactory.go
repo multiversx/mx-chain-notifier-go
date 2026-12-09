@@ -46,10 +46,12 @@ func createWSHandler(
 	}
 
 	args := ws.ArgsWebSocketProcessor{
-		Dispatcher:     wsDispatcher,
-		Upgrader:       upgrader,
-		Marshaller:     marshaller,
-		MaxConnections: wsSubscribersConfig.MaxConnections,
+		Dispatcher:               wsDispatcher,
+		Upgrader:                 upgrader,
+		Marshaller:               marshaller,
+		MaxConnections:           wsSubscribersConfig.MaxConnections,
+		MaxConnectionsPerAddress: wsSubscribersConfig.MaxConnectionsPerAddress,
+		ClientAddressHeader:      wsSubscribersConfig.ClientAddressHeader,
 	}
 	return ws.NewWebSocketProcessor(args)
 }

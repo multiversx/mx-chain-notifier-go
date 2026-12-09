@@ -50,6 +50,8 @@ type ConnectorApiConfig struct {
 // WSSubscribersConfig holds the limits for clients that subscribe to events over WebSocket (the /hub/ws route)
 type WSSubscribersConfig struct {
 	MaxConnections                uint32
+	MaxConnectionsPerAddress      uint32
+	ClientAddressHeader           string
 	MaxSubscriptionsPerConnection uint32
 }
 

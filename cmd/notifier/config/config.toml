@@ -74,6 +74,17 @@
     # A connection over the limit is refused with HTTP 503 before the WebSocket upgrade.
     MaxConnections = 1000
 
+    # Maximum number of WebSocket subscriber connections open at the same time from one client address, so that
+    # a single client cannot take all the connections. A connection over this limit is refused with HTTP 429.
+    # Behind a reverse proxy every connection comes from the proxy address, so set ClientAddressHeader as well,
+    # otherwise this becomes a limit on all the clients behind the proxy together.
+    MaxConnectionsPerAddress = 100
+
+    # Header, set by a trusted reverse proxy, that holds the client address, for example "X-Forwarded-For" or
+    # "X-Real-IP". The last value of the header is used, which is the one the proxy in front of the notifier set.
+    # Leave it empty when clients connect directly: a client could otherwise choose its own address.
+    ClientAddressHeader = ""
+
     # Maximum number of distinct subscriptions a single connection can hold.
     # A subscribe message that would exceed it is rejected entirely, and the client receives a "subscription_error" message.
     MaxSubscriptionsPerConnection = 100

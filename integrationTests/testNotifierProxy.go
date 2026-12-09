@@ -79,10 +79,12 @@ func NewTestNotifierWithWS(cfg config.MainConfig) (*testNotifier, error) {
 		return nil, err
 	}
 	wsHandlerArgs := ws.ArgsWebSocketProcessor{
-		Dispatcher:     commonHub,
-		Upgrader:       upgrader,
-		Marshaller:     marshaller,
-		MaxConnections: cfg.WSSubscribers.MaxConnections,
+		Dispatcher:               commonHub,
+		Upgrader:                 upgrader,
+		Marshaller:               marshaller,
+		MaxConnections:           cfg.WSSubscribers.MaxConnections,
+		MaxConnectionsPerAddress: cfg.WSSubscribers.MaxConnectionsPerAddress,
+		ClientAddressHeader:      cfg.WSSubscribers.ClientAddressHeader,
 	}
 	wsHandler, err := ws.NewWebSocketProcessor(wsHandlerArgs)
 	if err != nil {

@@ -397,3 +397,87 @@ func randStr(length int) string {
 	}
 	return string(b)
 }
+
+func TestSubscriptionMapper_TooManyTopicsAreRejected(t *testing.T) {
+	t.Parallel()
+
+	subMap := NewSubscriptionMapper(0)
+	dispatcherID := uuid.New()
+
+	// empty topics add nothing to the entry size, so only the topics limit stops them
+	err := subMap.MatchSubscribeEvent(data.SubscribeEvent{
+		DispatcherID: dispatcherID,
+		SubscriptionEntries: []data.SubscriptionEntry{
+			{Address: "erd1", Identifier: "id", Topics: make([]string, MaxTopicsPerSubscriptionEntry+1)},
+		},
+	})
+	require.ErrorIs(t, err, ErrSubscriptionEntryTooLarge)
+	require.Empty(t, subMap.Subscriptions())
+
+	err = subMap.MatchSubscribeEvent(data.SubscribeEvent{
+		DispatcherID: dispatcherID,
+		SubscriptionEntries: []data.SubscriptionEntry{
+			{Address: "erd1", Identifier: "id", Topics: make([]string, MaxTopicsPerSubscriptionEntry)},
+		},
+	})
+	require.Nil(t, err)
+	require.Len(t, subMap.Subscriptions()[common.PushLogsAndEvents], 1)
+}
+
+func TestSubscriptionMapper_TopicsAreStoredOnlyForTopicsMatchLevel(t *testing.T) {
+	t.Parallel()
+
+	subMap := NewSubscriptionMapper(0)
+	dispatcherID := uuid.New()
+
+	err := subMap.MatchSubscribeEvent(data.SubscribeEvent{
+		DispatcherID: dispatcherID,
+		SubscriptionEntries: []data.SubscriptionEntry{
+			{Identifier: "id", Topics: []string{"t1", "t2"}},
+			{Address: "erd1", Identifier: "id", Topics: []string{"t1", "t2"}},
+		},
+	})
+	require.Nil(t, err)
+
+	subs := subMap.Subscriptions()[common.PushLogsAndEvents]
+	require.Len(t, subs, 2)
+	for _, sub := range subs {
+		switch sub.MatchLevel {
+		case MatchIdentifier:
+			require.Nil(t, sub.Topics)
+		case MatchTopics:
+			require.Equal(t, []string{"t1", "t2"}, sub.Topics)
+		default:
+			require.Fail(t, "unexpected match level", sub.MatchLevel)
+		}
+	}
+}
+
+func TestSubscriptionMapper_StoredKeysMatchStoredSubscriptions(t *testing.T) {
+	t.Parallel()
+
+	subMap := NewSubscriptionMapper(0)
+	dispatcherID := uuid.New()
+
+	for i := 0; i < 3; i++ {
+		err := subMap.MatchSubscribeEvent(data.SubscribeEvent{
+			DispatcherID: dispatcherID,
+			SubscriptionEntries: []data.SubscriptionEntry{
+				{Identifier: fmt.Sprintf("id%d", i)},
+				{Identifier: "shared"},
+			},
+		})
+		require.Nil(t, err)
+	}
+
+	subMap.rwMut.RLock()
+	defer subMap.rwMut.RUnlock()
+
+	stored := subMap.subscriptions[dispatcherID]
+	require.Len(t, stored.subscriptions, 4)
+	require.Len(t, stored.keys, 4)
+	for _, sub := range stored.subscriptions {
+		_, ok := stored.keys[subscriptionKey(sub)]
+		require.True(t, ok)
+	}
+}

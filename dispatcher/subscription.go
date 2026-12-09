@@ -41,12 +41,29 @@ const (
 	// MaxSubscriptionEntrySize is the maximum size, in bytes, of the address, identifier, event type and topics
 	// of a single subscription entry, added together
 	MaxSubscriptionEntrySize = 1024
+
+	// MaxTopicsPerSubscriptionEntry is the maximum number of topics of a single subscription entry. Without it,
+	// empty topics, which add nothing to the entry size, could be sent in very large numbers
+	MaxTopicsPerSubscriptionEntry = 32
 )
+
+// dispatcherSubscriptions holds the subscriptions of one dispatcher together with their keys, so that
+// a new subscribe event is deduplicated without rebuilding the keys of the stored subscriptions
+type dispatcherSubscriptions struct {
+	subscriptions []data.Subscription
+	keys          map[string]struct{}
+}
+
+// keyedSubscription is a subscription together with its precomputed key
+type keyedSubscription struct {
+	subscription data.Subscription
+	key          string
+}
 
 // SubscriptionMapper defines a subscriptions manager component
 type SubscriptionMapper struct {
 	rwMut                         sync.RWMutex
-	subscriptions                 map[uuid.UUID][]data.Subscription
+	subscriptions                 map[uuid.UUID]*dispatcherSubscriptions
 	maxSubscriptionsPerDispatcher int
 }
 
@@ -60,7 +77,7 @@ func NewSubscriptionMapper(maxSubscriptionsPerDispatcher uint32) *SubscriptionMa
 
 	return &SubscriptionMapper{
 		rwMut:                         sync.RWMutex{},
-		subscriptions:                 make(map[uuid.UUID][]data.Subscription),
+		subscriptions:                 make(map[uuid.UUID]*dispatcherSubscriptions),
 		maxSubscriptionsPerDispatcher: maxSubscriptions,
 	}
 }
@@ -90,31 +107,41 @@ func (sm *SubscriptionMapper) MatchSubscribeEvent(event data.SubscribeEvent) err
 	return nil
 }
 
-func (sm *SubscriptionMapper) subscriptionsFromEvent(event data.SubscribeEvent) ([]data.Subscription, error) {
+func (sm *SubscriptionMapper) subscriptionsFromEvent(event data.SubscribeEvent) ([]keyedSubscription, error) {
 	if len(event.SubscriptionEntries) == 0 {
-		return []data.Subscription{{
+		sub := data.Subscription{
 			DispatcherID: event.DispatcherID,
 			MatchLevel:   MatchAll,
 			EventType:    common.PushLogsAndEvents,
-		}}, nil
+		}
+		return []keyedSubscription{{subscription: sub, key: subscriptionKey(sub)}}, nil
 	}
 
-	newSubscriptions := make([]data.Subscription, 0, len(event.SubscriptionEntries))
-	seen := make(map[string]struct{}, len(event.SubscriptionEntries))
+	newSubscriptions := make([]keyedSubscription, 0)
+	seen := make(map[string]struct{})
 	for i, subEntry := range event.SubscriptionEntries {
+		if len(subEntry.Topics) > MaxTopicsPerSubscriptionEntry {
+			return nil, fmt.Errorf("%w: entry %d has %d topics, max %d topics",
+				ErrSubscriptionEntryTooLarge, i, len(subEntry.Topics), MaxTopicsPerSubscriptionEntry)
+		}
+
 		entrySize := subscriptionEntrySize(subEntry)
 		if entrySize > MaxSubscriptionEntrySize {
 			return nil, fmt.Errorf("%w: entry %d has %d bytes, max %d bytes",
 				ErrSubscriptionEntryTooLarge, i, entrySize, MaxSubscriptionEntrySize)
 		}
 
+		matchLevel := sm.matchLevelFromInput(subEntry)
 		sub := data.Subscription{
 			Address:      subEntry.Address,
 			Identifier:   subEntry.Identifier,
-			Topics:       subEntry.Topics,
 			DispatcherID: event.DispatcherID,
-			MatchLevel:   sm.matchLevelFromInput(subEntry),
+			MatchLevel:   matchLevel,
 			EventType:    getEventType(subEntry),
+		}
+		// topics are used only by the topics match level, so they are not kept for the others
+		if matchLevel == MatchTopics {
+			sub.Topics = subEntry.Topics
 		}
 
 		key := subscriptionKey(sub)
@@ -122,7 +149,7 @@ func (sm *SubscriptionMapper) subscriptionsFromEvent(event data.SubscribeEvent) 
 			continue
 		}
 		seen[key] = struct{}{}
-		newSubscriptions = append(newSubscriptions, sub)
+		newSubscriptions = append(newSubscriptions, keyedSubscription{subscription: sub, key: key})
 
 		// distinct subscriptions in this event alone are already over the limit
 		if len(newSubscriptions) > sm.maxSubscriptionsPerDispatcher {
@@ -135,32 +162,39 @@ func (sm *SubscriptionMapper) subscriptionsFromEvent(event data.SubscribeEvent) 
 }
 
 // addSubscriptions stores the subscriptions not already held by the dispatcher and returns how many it holds.
-// It does not log, so the lock that Publish needs is never held while writing logs
-func (sm *SubscriptionMapper) addSubscriptions(dispatcherID uuid.UUID, newSubscriptions []data.Subscription) (int, error) {
+// The keys are computed before the lock is taken and the stored ones are kept, so the time the lock that
+// Publish needs is held does not grow with the subscriptions already stored. It does not log, for the same reason
+func (sm *SubscriptionMapper) addSubscriptions(dispatcherID uuid.UUID, newSubscriptions []keyedSubscription) (int, error) {
 	sm.rwMut.Lock()
 	defer sm.rwMut.Unlock()
 
-	existing := sm.subscriptions[dispatcherID]
-	existingKeys := make(map[string]struct{}, len(existing))
-	for _, sub := range existing {
-		existingKeys[subscriptionKey(sub)] = struct{}{}
+	existing, ok := sm.subscriptions[dispatcherID]
+	if !ok {
+		existing = &dispatcherSubscriptions{
+			keys: make(map[string]struct{}),
+		}
 	}
 
-	toAdd := make([]data.Subscription, 0, len(newSubscriptions))
+	toAdd := make([]keyedSubscription, 0, len(newSubscriptions))
 	for _, sub := range newSubscriptions {
-		if _, duplicate := existingKeys[subscriptionKey(sub)]; duplicate {
+		if _, duplicate := existing.keys[sub.key]; duplicate {
 			continue
 		}
 		toAdd = append(toAdd, sub)
 	}
 
-	numSubscriptions := len(existing) + len(toAdd)
+	numExisting := len(existing.subscriptions)
+	numSubscriptions := numExisting + len(toAdd)
 	if numSubscriptions > sm.maxSubscriptionsPerDispatcher {
-		return len(existing), fmt.Errorf("%w: the dispatcher would hold %d subscriptions, max %d",
+		return numExisting, fmt.Errorf("%w: the dispatcher would hold %d subscriptions, max %d",
 			ErrTooManySubscriptions, numSubscriptions, sm.maxSubscriptionsPerDispatcher)
 	}
 
-	sm.subscriptions[dispatcherID] = append(existing, toAdd...)
+	for _, sub := range toAdd {
+		existing.subscriptions = append(existing.subscriptions, sub.subscription)
+		existing.keys[sub.key] = struct{}{}
+	}
+	sm.subscriptions[dispatcherID] = existing
 
 	return numSubscriptions, nil
 }
@@ -222,8 +256,8 @@ func (sm *SubscriptionMapper) Subscriptions() map[string][]data.Subscription {
 	defer sm.rwMut.RUnlock()
 
 	subscriptions := make(map[string][]data.Subscription)
-	for _, sub := range sm.subscriptions {
-		for _, s := range sub {
+	for _, dispatcherSubs := range sm.subscriptions {
+		for _, s := range dispatcherSubs.subscriptions {
 			subscriptions[s.EventType] = append(subscriptions[s.EventType], s)
 		}
 	}
