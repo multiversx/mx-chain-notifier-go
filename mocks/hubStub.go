@@ -15,7 +15,7 @@ type HubStub struct {
 	PublishBlockEventsWithOrderCalled func(blockTxs data.BlockEventsWithOrder)
 	RegisterEventCalled               func(event dispatcher.EventDispatcher)
 	UnregisterEventCalled             func(event dispatcher.EventDispatcher)
-	SubscribeCalled                   func(event data.SubscribeEvent)
+	SubscribeCalled                   func(event data.SubscribeEvent) error
 	CloseCalled                       func() error
 }
 
@@ -76,10 +76,12 @@ func (h *HubStub) UnregisterEvent(event dispatcher.EventDispatcher) {
 }
 
 // Subscribe -
-func (h *HubStub) Subscribe(event data.SubscribeEvent) {
+func (h *HubStub) Subscribe(event data.SubscribeEvent) error {
 	if h.SubscribeCalled != nil {
-		h.SubscribeCalled(event)
+		return h.SubscribeCalled(event)
 	}
+
+	return nil
 }
 
 // Close -

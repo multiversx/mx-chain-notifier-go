@@ -1,6 +1,8 @@
 package mocks
 
 import (
+	"encoding/json"
+
 	"github.com/google/uuid"
 	"github.com/multiversx/mx-chain-notifier-go/data"
 	"github.com/multiversx/mx-chain-notifier-go/dispatcher"
@@ -27,8 +29,15 @@ func (d *DispatcherMock) GetID() uuid.UUID {
 	return d.id
 }
 
-// PushEvents -
-func (d *DispatcherMock) PushEvents(events []data.Event) {
+// PreparePushEvents -
+func (d *DispatcherMock) PreparePushEvents(events []data.Event) ([]byte, error) {
+	return json.Marshal(events)
+}
+
+// SendPushEvents -
+func (d *DispatcherMock) SendPushEvents(message []byte) {
+	var events []data.Event
+	_ = json.Unmarshal(message, &events)
 	d.consumer.Receive(events)
 }
 
@@ -57,8 +66,8 @@ func (d *DispatcherMock) StateAccessesEvent(event data.BlockStateAccesses) {
 }
 
 // Subscribe -
-func (d *DispatcherMock) Subscribe(event data.SubscribeEvent) {
-	d.hub.Subscribe(event)
+func (d *DispatcherMock) Subscribe(event data.SubscribeEvent) error {
+	return d.hub.Subscribe(event)
 }
 
 // Register -

@@ -68,6 +68,44 @@
     Username = ""
     Password = ""
 
+[WSSubscribers]
+    # Limits for clients that subscribe to events over WebSocket, on the /hub/ws route of the ConnectorApi web server.
+    # These limits are new: a deployment that upgrades without this section gets them as well.
+    # For MaxConnections, MaxSubscriptionsPerConnection and MaxPushMessageSizeInBytes, a value of 0, or a missing
+    # value, selects the default shown here, and a warning is logged at startup. For MaxConnectionsPerAddress, it
+    # means no per-address limit. The limits in effect are logged at startup.
+
+    # Maximum number of WebSocket subscriber connections open at the same time.
+    # A connection over the limit is refused with HTTP 503 before the WebSocket upgrade.
+    MaxConnections = 1000
+
+    # Maximum number of WebSocket subscriber connections open at the same time from one client address, so that
+    # a single client cannot take all the connections. A connection over this limit is refused with HTTP 429.
+    # IPv4 addresses are counted one by one, and IPv6 addresses per /64 prefix. 0, or a missing value, means no
+    # per-address limit. Behind a reverse proxy every connection comes from the proxy address, so set
+    # ClientAddressHeader as well, otherwise this becomes a limit on all the clients behind the proxy together.
+    MaxConnectionsPerAddress = 100
+
+    # Header, set by a trusted reverse proxy, that holds the client address, for example "X-Forwarded-For" or
+    # "X-Real-IP". The last value of the header is used, which is the one the proxy in front of the notifier set.
+    # It has to be an IP address, with or without a port; a connection with any other value is refused with
+    # HTTP 400. Without the header, the address of the TCP peer is used. The header is only read when
+    # MaxConnectionsPerAddress is set. Leave it empty when clients connect directly: a client could otherwise
+    # choose its own address.
+    ClientAddressHeader = ""
+
+    # Maximum number of distinct subscriptions a single connection can hold.
+    # A subscribe message that would exceed it is rejected entirely, and the client receives a "subscription_error" message.
+    MaxSubscriptionsPerConnection = 100
+
+    # Maximum size of the message with the events of one block sent to one connection. Each connection receives
+    # the events of a block in a single message, with the events of all its subscriptions; earlier versions sent
+    # one message per subscription. Clients have to accept messages of this size, and to read each one within the
+    # 10 seconds write timeout, or they are disconnected. If the message for any connection is larger, the block is not
+    # sent to any connection and an error is returned to the observer node, which sends the block again: the
+    # observer is stalled on that block until the limit is raised, and the block is not skipped.
+    MaxPushMessageSizeInBytes = 16777216
+
 [Redis]
     # The url used to connect to a pubsub server
     Url = "redis://localhost:6379/0"
