@@ -23,8 +23,6 @@ type ArgsRabbitMqPublisher struct {
 	Client     RabbitMqClient
 	Config     config.RabbitMQConfig
 	Marshaller marshal.Marshalizer
-	// MaxMessageSizeInBytes is the max size of a published message, 0 means the default one
-	MaxMessageSizeInBytes uint64
 }
 
 type rabbitMqPublisher struct {
@@ -45,7 +43,13 @@ func NewRabbitMqPublisher(args ArgsRabbitMqPublisher) (*rabbitMqPublisher, error
 		cfg:            args.Config,
 		client:         args.Client,
 		marshaller:     args.Marshaller,
-		maxMessageSize: common.GetMaxPayloadSize(args.MaxMessageSizeInBytes),
+		maxMessageSize: args.Config.MaxMessageSizeInBytes,
+	}
+
+	if rp.maxMessageSize == 0 {
+		log.Warn("no max message size set for rabbitMQ, messages larger than the broker max_message_size will be rejected by the broker")
+	} else {
+		log.Info("rabbitMQ max message size", "bytes", rp.maxMessageSize)
 	}
 
 	err = rp.createExchanges()
@@ -297,7 +301,12 @@ func (rp *rabbitMqPublisher) CheckSaveBlockMessages(messages data.SaveBlockMessa
 	return nil
 }
 
+// checkMessageSize returns an error if the payload is larger than the max message size. A zero max
+// message size means no limit.
 func (rp *rabbitMqPublisher) checkMessageSize(exchangeName string, payload []byte) error {
+	if rp.maxMessageSize == 0 {
+		return nil
+	}
 	if uint64(len(payload)) > rp.maxMessageSize {
 		return fmt.Errorf("%w: exchange %s, size %d, max size %d", common.ErrPayloadTooLarge, exchangeName, len(payload), rp.maxMessageSize)
 	}

@@ -7,11 +7,6 @@
     # It depends also if read state changes are enabled from observer nodes
     WithReadStateChanges = false
 
-    # MaxPayloadSizeInBytes is the max size of a message published to rabbitMQ. A block with a larger
-    # message is not published, and an error is returned to the observer, which sends it again. It has
-    # to be at most the rabbitMQ max_message_size. Payloads received from observers are not limited by it.
-    MaxPayloadSizeInBytes = 16777216
-
     # ExternalMarshaller is used for handling incoming/outcoming api requests 
     [General.ExternalMarshaller]
         Type = "json"
@@ -95,6 +90,12 @@
     # The url used to connect to a rabbitMQ server
     # Note: not required for running in the notifier mode
     Url = "amqp://guest:guest@localhost:5672"
+
+    # MaxMessageSizeInBytes is the max size of a message published to rabbitMQ. A block with a larger
+    # message is not published, and an error is returned to the observer, which sends it again until
+    # the limit is raised. Set it to at most the broker max_message_size (16 MiB by default since
+    # rabbitMQ 4.0, 128 MiB before). 0, or a missing value, means no limit is checked by the notifier.
+    MaxMessageSizeInBytes = 16777216
 
     # The exchange which holds all logs and events
     [RabbitMQ.EventsExchange]

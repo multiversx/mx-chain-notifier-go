@@ -20,11 +20,10 @@ type MainConfig struct {
 
 // GeneralConfig maps the general config section
 type GeneralConfig struct {
-	ExternalMarshaller    MarshallerConfig
-	AddressConverter      AddressConverterConfig
-	CheckDuplicates       bool
-	WithReadStateChanges  bool
-	MaxPayloadSizeInBytes uint64
+	ExternalMarshaller   MarshallerConfig
+	AddressConverter     AddressConverterConfig
+	CheckDuplicates      bool
+	WithReadStateChanges bool
 }
 
 // MarshallerConfig maps the marshaller configuration
@@ -76,6 +75,7 @@ type RedisConfig struct {
 // RabbitMQConfig maps the rabbitMQ configuration
 type RabbitMQConfig struct {
 	Url                     string
+	MaxMessageSizeInBytes   uint64
 	EventsExchange          RabbitMQExchangeConfig
 	RevertEventsExchange    RabbitMQExchangeConfig
 	FinalizedEventsExchange RabbitMQExchangeConfig

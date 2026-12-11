@@ -385,7 +385,7 @@ func TestPublish_ErrorsAndMaxMessageSize(t *testing.T) {
 
 		wasCalled := false
 		args := createMockArgsRabbitMqPublisher()
-		args.MaxMessageSizeInBytes = 10
+		args.Config.MaxMessageSizeInBytes = 10
 		args.Client = &mocks.RabbitClientStub{
 			PublishCalled: func(exchange, key string, mandatory, immediate bool, msg amqp.Publishing) error {
 				wasCalled = true
@@ -399,6 +399,33 @@ func TestPublish_ErrorsAndMaxMessageSize(t *testing.T) {
 		err = publisher.Publish(data.BlockEvents{Hash: "a hash which is long enough"})
 		require.True(t, errors.Is(err, common.ErrPayloadTooLarge))
 		require.False(t, wasCalled)
+	})
+
+	t.Run("zero max size means no limit", func(t *testing.T) {
+		t.Parallel()
+
+		var publishedSize int
+		args := createMockArgsRabbitMqPublisher()
+		args.Config.MaxMessageSizeInBytes = 0
+		args.Client = &mocks.RabbitClientStub{
+			PublishCalled: func(exchange, key string, mandatory, immediate bool, msg amqp.Publishing) error {
+				publishedSize = len(msg.Body)
+				return nil
+			},
+		}
+
+		publisher, err := rabbitmq.NewRabbitMqPublisher(args)
+		require.Nil(t, err)
+
+		messages := data.SaveBlockMessages{
+			Events: data.BlockEvents{Hash: strings.Repeat("a", 20*1024*1024)},
+		}
+		err = publisher.CheckSaveBlockMessages(messages)
+		require.Nil(t, err)
+
+		err = publisher.Publish(messages.Events)
+		require.Nil(t, err)
+		require.Greater(t, publishedSize, 20*1024*1024)
 	})
 
 	t.Run("client error should be returned", func(t *testing.T) {
@@ -438,7 +465,7 @@ func TestCheckSaveBlockMessages(t *testing.T) {
 
 		wasCalled := false
 		args := createMockArgsRabbitMqPublisher()
-		args.MaxMessageSizeInBytes = 200
+		args.Config.MaxMessageSizeInBytes = 200
 		args.Client = &mocks.RabbitClientStub{
 			PublishCalled: func(exchange, key string, mandatory, immediate bool, msg amqp.Publishing) error {
 				wasCalled = true
