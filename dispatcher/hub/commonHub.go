@@ -69,18 +69,10 @@ func (ch *commonHub) UnregisterEvent(event dispatcher.EventDispatcher) {
 	ch.unregisterDispatcher(event)
 }
 
-// Publish will publish logs and events to dispatcher
-func (ch *commonHub) Publish(blockEvents data.BlockEvents) {
-	err := ch.publishEvents(blockEvents)
-	if err != nil {
-		log.Error("failed to publish block events to subscribers", "block hash", blockEvents.Hash, "err", err.Error())
-	}
-}
-
-// publishEvents sends each dispatcher a single message with the events that match its subscriptions. All the
-// messages are built before any is sent, so that if one of them cannot be built, for example because it is too
-// large, no dispatcher receives the block and the error is returned
-func (ch *commonHub) publishEvents(blockEvents data.BlockEvents) error {
+// Publish sends each dispatcher a single message with the events that match its subscriptions. All the
+// messages are built before any is sent, so that if one of them cannot be built, for example because it is
+// too large, no dispatcher receives the block and the error is returned, so that the block is sent again
+func (ch *commonHub) Publish(blockEvents data.BlockEvents) error {
 	subscriptions := ch.subscriptionMapper.Subscriptions()[common.PushLogsAndEvents]
 	if len(subscriptions) == 0 {
 		return nil

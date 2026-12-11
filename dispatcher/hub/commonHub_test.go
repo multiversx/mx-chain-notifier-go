@@ -499,7 +499,7 @@ func TestCommonHub_PublishSendsNothingIfOneMessageIsTooLarge(t *testing.T) {
 	_ = hub.Subscribe(data.SubscribeEvent{DispatcherID: okID})
 	_ = hub.Subscribe(data.SubscribeEvent{DispatcherID: tooLargeID})
 
-	err = hub.publishEvents(getEvents())
+	err = hub.Publish(getEvents())
 	require.ErrorIs(t, err, dispatcher.ErrPushMessageTooLarge)
 	require.Equal(t, 0, numSent)
 }
@@ -523,7 +523,7 @@ func TestCommonHub_PublishSendsToAllIfAllMessagesFit(t *testing.T) {
 		_ = hub.Subscribe(data.SubscribeEvent{DispatcherID: id})
 	}
 
-	err = hub.publishEvents(getEvents())
+	err = hub.Publish(getEvents())
 	require.Nil(t, err)
 	require.Equal(t, 3, numSent)
 }

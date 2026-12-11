@@ -1,8 +1,9 @@
 package ws
 
 import (
-	"net"
+	"fmt"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 
@@ -16,9 +17,9 @@ import (
 // when no other value is configured
 const DefaultMaxConnections = 1000
 
-// DefaultMaxConnectionsPerAddress is the maximum number of subscriber connections open at the same time
-// from one client address when no other value is configured
-const DefaultMaxConnectionsPerAddress = 100
+// ipv6AddressPrefixLength is the prefix length IPv6 client addresses are counted on: a client usually controls a
+// whole /64, so counting each address on its own would give it as many per-address limits as it wants
+const ipv6AddressPrefixLength = 64
 
 // ArgsWebSocketProcessor defines the argument needed to create a websocketHandler
 type ArgsWebSocketProcessor struct {
@@ -28,7 +29,7 @@ type ArgsWebSocketProcessor struct {
 	// MaxConnections is the maximum number of subscriber connections open at the same time; 0 selects DefaultMaxConnections
 	MaxConnections uint32
 	// MaxConnectionsPerAddress is the maximum number of subscriber connections open at the same time from one
-	// client address; 0 selects DefaultMaxConnectionsPerAddress
+	// client address, IPv6 addresses being counted per /64; 0 means no per-address limit
 	MaxConnectionsPerAddress uint32
 	// ClientAddressHeader is the header, set by a trusted reverse proxy, that holds the client address, such as
 	// X-Forwarded-For or X-Real-IP. Empty means the address of the TCP peer is used
@@ -66,9 +67,8 @@ func NewWebSocketProcessor(args ArgsWebSocketProcessor) (*websocketProcessor, er
 	}
 	maxConnectionsPerAddress := int(args.MaxConnectionsPerAddress)
 	if maxConnectionsPerAddress <= 0 {
-		maxConnectionsPerAddress = DefaultMaxConnectionsPerAddress
-		log.Warn("WSSubscribers.MaxConnectionsPerAddress is not set, using the default",
-			"max connections per address", maxConnectionsPerAddress)
+		maxConnectionsPerAddress = 0
+		log.Info("WSSubscribers.MaxConnectionsPerAddress is not set, there is no per-address connections limit")
 	}
 	maxPushMessageSize := args.MaxPushMessageSize
 	if maxPushMessageSize == 0 {
@@ -114,7 +114,17 @@ func checkArgs(args ArgsWebSocketProcessor) error {
 // A connection over the global limit is refused with HTTP 503, and one over the limit of its client address
 // with HTTP 429, both before the WebSocket upgrade
 func (wh *websocketProcessor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	clientAddress := wh.clientAddress(r)
+	clientAddress, err := wh.clientAddress(r)
+	if err != nil {
+		log.Warn("refused websocket connection: invalid client address",
+			"remote address", r.RemoteAddr,
+			"header", wh.clientAddressHeader,
+			"err", err.Error(),
+		)
+		http.Error(w, "invalid client address", http.StatusBadRequest)
+		return
+	}
+
 	status := wh.tryReserveConnection(clientAddress)
 	if status != http.StatusOK {
 		log.Warn("refused websocket connection: too many connections",
@@ -165,7 +175,7 @@ func (wh *websocketProcessor) tryReserveConnection(clientAddress string) int {
 	wh.mutConnections.Lock()
 	defer wh.mutConnections.Unlock()
 
-	if wh.connectionsPerAddress[clientAddress] >= wh.maxConnectionsPerAddress {
+	if wh.maxConnectionsPerAddress > 0 && wh.connectionsPerAddress[clientAddress] >= wh.maxConnectionsPerAddress {
 		return http.StatusTooManyRequests
 	}
 	if wh.numConnections >= wh.maxConnections {
@@ -189,28 +199,70 @@ func (wh *websocketProcessor) releaseConnection(clientAddress string) {
 	}
 }
 
-// clientAddress returns the address the per-address limit is counted against. With a configured header, it
-// is the last value of that header: a proxy appends the address it received the request from, so the last
-// value is the one set by the trusted proxy in front of the notifier, and the earlier ones can be forged by
-// the client. Without a header, or if the header is missing, it is the host of the TCP peer
-func (wh *websocketProcessor) clientAddress(r *http.Request) string {
+// clientAddress returns the key the per-address limit is counted against, or an empty key if there is no
+// per-address limit. With a configured header, the address is the last value of that header: a proxy appends the
+// address it received the request from, so the last value is the one set by the trusted proxy in front of the
+// notifier, and the earlier ones can be forged by the client. A header value that is not an IP address, with or
+// without a port, is an error. Without a header, or if the header is missing, the address is the TCP peer.
+// An IPv4 address is its own key, and an IPv6 address is counted on its /64 prefix.
+func (wh *websocketProcessor) clientAddress(r *http.Request) (string, error) {
+	if wh.maxConnectionsPerAddress == 0 {
+		return "", nil
+	}
+
 	if wh.clientAddressHeader != "" {
 		values := r.Header.Values(wh.clientAddressHeader)
 		if len(values) > 0 {
 			parts := strings.Split(values[len(values)-1], ",")
-			address := strings.TrimSpace(parts[len(parts)-1])
-			if address != "" {
-				return address
+			value := strings.TrimSpace(parts[len(parts)-1])
+			if value != "" {
+				addr, err := parseClientAddress(value)
+				if err != nil {
+					return "", fmt.Errorf("%w in header %s: %s", ErrInvalidClientAddress, wh.clientAddressHeader, value)
+				}
+
+				return addressKey(addr), nil
 			}
 		}
 	}
 
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	addr, err := parseClientAddress(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		// the TCP peer is not chosen by the client, so it is counted as it is
+		return r.RemoteAddr, nil
 	}
 
-	return host
+	return addressKey(addr), nil
+}
+
+// parseClientAddress parses an IP address, with or without a port, such as "203.0.113.8", "203.0.113.8:40001",
+// "2001:db8::1" or "[2001:db8::1]:40001"
+func parseClientAddress(value string) (netip.Addr, error) {
+	addr, err := netip.ParseAddr(value)
+	if err == nil {
+		return addr, nil
+	}
+
+	addrPort, errAddrPort := netip.ParseAddrPort(value)
+	if errAddrPort == nil {
+		return addrPort.Addr(), nil
+	}
+
+	return netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(value, "["), "]"))
+}
+
+func addressKey(addr netip.Addr) string {
+	addr = addr.Unmap().WithZone("")
+	if addr.Is4() {
+		return addr.String()
+	}
+
+	prefix, err := addr.Prefix(ipv6AddressPrefixLength)
+	if err != nil {
+		return addr.String()
+	}
+
+	return prefix.String()
 }
 
 // IsInterfaceNil returns true if there is no value under the interface
