@@ -38,8 +38,10 @@
     # Retry duration (receive/send ack signal) in seconds
     RetryDurationInSec = 5
 
-    # Signals if in case of data payload processing error, we should send the ack signal or not
-    BlockingAckOnError = false
+    # Signals if in case of data payload processing error, we should send the ack signal or not.
+    # It has to be true: with false, a payload that fails is acknowledged, the observer node does not send it again
+    # and its events are lost. The notifier refuses to start with the connector enabled and this set to false.
+    BlockingAckOnError = true
 
     # Set to true to drop messages if there is no active WebSocket connection to send to.
     DropMessagesIfNoConnection = false
@@ -88,6 +90,12 @@
     # The url used to connect to a rabbitMQ server
     # Note: not required for running in the notifier mode
     Url = "amqp://guest:guest@localhost:5672"
+
+    # MaxMessageSizeInBytes is the max size of a message published to rabbitMQ. A block with a larger
+    # message is not published, and an error is returned to the observer, which sends it again until
+    # the limit is raised. Set it to at most the broker max_message_size (16 MiB by default since
+    # rabbitMQ 4.0, 128 MiB before). 0, or a missing value, means no limit is checked by the notifier.
+    MaxMessageSizeInBytes = 16777216
 
     # The exchange which holds all logs and events
     [RabbitMQ.EventsExchange]
