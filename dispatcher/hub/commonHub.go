@@ -69,10 +69,50 @@ func (ch *commonHub) UnregisterEvent(event dispatcher.EventDispatcher) {
 	ch.unregisterDispatcher(event)
 }
 
+// pushTarget is a dispatcher with the events that match its subscriptions
+type pushTarget struct {
+	d      dispatcher.EventDispatcher
+	events []data.Event
+}
+
 // Publish sends each dispatcher a single message with the events that match its subscriptions. All the
 // messages are built before any is sent, so that if one of them cannot be built, for example because it is
 // too large, no dispatcher receives the block and the error is returned, so that the block is sent again
 func (ch *commonHub) Publish(blockEvents data.BlockEvents) error {
+	targets, messages, err := ch.preparePushMessages(blockEvents)
+	if err != nil {
+		return err
+	}
+
+	for i, t := range targets {
+		t.d.SendPushEvents(messages[i])
+	}
+
+	return nil
+}
+
+// preparePushMessages builds the message of every dispatcher subscribed to the events of the block, without
+// sending any. It returns the first error, for example a message that is too large
+func (ch *commonHub) preparePushMessages(blockEvents data.BlockEvents) ([]pushTarget, [][]byte, error) {
+	targets := ch.pushTargets(blockEvents)
+
+	// messages are built and delivered outside the lock so a slow or stuck subscriber
+	// can never block registration/unregistration of other dispatchers
+	messages := make([][]byte, 0, len(targets))
+	for _, t := range targets {
+		message, err := t.d.PreparePushEvents(t.events)
+		if err != nil {
+			return nil, nil, err
+		}
+		messages = append(messages, message)
+	}
+
+	return targets, messages, nil
+}
+
+// pushTargets returns the dispatchers subscribed to events, each with the events of the block that match its
+// subscriptions
+func (ch *commonHub) pushTargets(blockEvents data.BlockEvents) []pushTarget {
 	subscriptions := ch.subscriptionMapper.Subscriptions()[common.PushLogsAndEvents]
 	if len(subscriptions) == 0 {
 		return nil
@@ -85,13 +125,10 @@ func (ch *commonHub) Publish(blockEvents data.BlockEvents) error {
 		subsByDispatcher[sub.DispatcherID] = append(subsByDispatcher[sub.DispatcherID], sub)
 	}
 
-	type target struct {
-		d      dispatcher.EventDispatcher
-		events []data.Event
-	}
-
 	ch.mutDispatchers.RLock()
-	targets := make([]target, 0, len(subsByDispatcher))
+	defer ch.mutDispatchers.RUnlock()
+
+	targets := make([]pushTarget, 0, len(subsByDispatcher))
 	for dispatcherID, subs := range subsByDispatcher {
 		d, ok := ch.dispatchers[dispatcherID]
 		if !ok {
@@ -104,26 +141,10 @@ func (ch *commonHub) Publish(blockEvents data.BlockEvents) error {
 				events = append(events, event)
 			}
 		}
-		targets = append(targets, target{d: d, events: events})
-	}
-	ch.mutDispatchers.RUnlock()
-
-	// messages are built and delivered outside the lock so a slow or stuck subscriber
-	// can never block registration/unregistration of other dispatchers
-	messages := make([][]byte, 0, len(targets))
-	for _, t := range targets {
-		message, err := t.d.PreparePushEvents(t.events)
-		if err != nil {
-			return err
-		}
-		messages = append(messages, message)
+		targets = append(targets, pushTarget{d: d, events: events})
 	}
 
-	for i, t := range targets {
-		t.d.SendPushEvents(messages[i])
-	}
-
-	return nil
+	return targets
 }
 
 func (ch *commonHub) matchAnySubscription(subs []data.Subscription, event data.Event) bool {
@@ -218,9 +239,13 @@ func (ch *commonHub) PublishStateAccesses(stateAccesses data.BlockStateAccesses)
 	return nil
 }
 
-// CheckSaveBlockMessages does nothing, the dispatchers do not limit the message size
-func (ch *commonHub) CheckSaveBlockMessages(_ data.SaveBlockMessages) error {
-	return nil
+// CheckSaveBlockMessages builds the events message of every subscribed dispatcher, without sending any, and
+// returns an error if one of them cannot be built, for example because it is too large. It lets the caller check
+// every execution result of a delivery before publishing the first one, so that during a stall the results before
+// the failing one are not sent again on every retry. Only the events message has a size limit.
+func (ch *commonHub) CheckSaveBlockMessages(messages data.SaveBlockMessages) error {
+	_, _, err := ch.preparePushMessages(messages.Events)
+	return err
 }
 
 // registerDispatcher and unregisterDispatcher log after releasing the hub lock, which Publish also takes,
