@@ -40,3 +40,8 @@ var ErrLoopAlreadyStarted = errors.New("loop already started")
 
 // ErrPayloadTooLarge signals that a payload is larger than the configured max payload size
 var ErrPayloadTooLarge = errors.New("payload too large")
+
+// ErrNonBlockingAckOnError signals that the observer websocket connector would acknowledge a payload whose
+// processing failed, so the observer would not send it again and its events would be lost
+var ErrNonBlockingAckOnError = errors.New("WebSocketConnector.BlockingAckOnError must be true: with false, a payload " +
+	"that fails is acknowledged, the observer does not send it again and its events are lost")
