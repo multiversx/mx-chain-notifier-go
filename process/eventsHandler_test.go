@@ -421,53 +421,27 @@ func TestHandleSaveBlockEventsV3_PartialFailure(t *testing.T) {
 	t.Parallel()
 
 	header := &block.HeaderV3{ShardID: 2}
-
-	// this entry has a nil Header, which makes handleSaveBlockEvents fail
-	// with ErrNilBlockHeader - simulating one execution block in the batch
-	// erroring out
-	failingBlock := &data.InterceptorBlockData{
-		Hash:  "execHash1",
-		Nonce: 1,
-	}
-
-	okLogEvents := []data.Event{
-		{Address: "addr1"},
-	}
 	okBlock := &data.InterceptorBlockData{
-		Hash:      "execHash2",
+		Hash:      "execHash1",
 		Header:    header,
-		LogEvents: okLogEvents,
-		Nonce:     2,
+		LogEvents: []data.Event{{Address: "addr1"}},
+		Nonce:     1,
+	}
+	// this entry has a nil Header, so its messages cannot be built: it stands for an execution result that
+	// can never be published. It comes after okBlock, so a check made one result at a time would publish
+	// okBlock first
+	failingBlock := &data.InterceptorBlockData{
+		Hash:  "execHash2",
+		Nonce: 2,
 	}
 
-	expOkPushEvents := data.BlockEvents{
-		Hash:    "execHash2",
-		ShardID: 2,
-		Events:  okLogEvents,
-	}
-
+	locker := mocks.NewLockerMock()
 	args := createMockEventsHandlerArgs()
 	args.CheckDuplicates = true
-
-	claimed := make(map[string]bool)
-	args.Locker = &mocks.LockerStub{
-		IsEventProcessedCalled: func(ctx context.Context, blockHash string) (bool, error) {
-			if claimed[blockHash] {
-				return false, nil
-			}
-			claimed[blockHash] = true
-			return true, nil
-		},
-		HasConnectionCalled: func(ctx context.Context) bool {
-			return true
-		},
-	}
-
+	args.Locker = locker
 	args.EventsInterceptor = &mocks.EventsInterceptorStub{
 		ProcessBlockEventsV3Called: func(eventsData *data.ArgsSaveBlockData) ([]*data.InterceptorBlockData, error) {
-			// failingBlock is listed first, so a bug that aborts the loop on
-			// the first error would never even attempt okBlock
-			return []*data.InterceptorBlockData{failingBlock, okBlock}, nil
+			return []*data.InterceptorBlockData{okBlock, failingBlock}, nil
 		},
 	}
 
@@ -475,7 +449,6 @@ func TestHandleSaveBlockEventsV3_PartialFailure(t *testing.T) {
 	args.Publisher = &mocks.PublisherStub{
 		BroadcastCalled: func(events data.BlockEvents) {
 			pushCalls++
-			require.Equal(t, expOkPushEvents, events)
 		},
 	}
 
@@ -487,13 +460,14 @@ func TestHandleSaveBlockEventsV3_PartialFailure(t *testing.T) {
 		Header:     header,
 	}
 
-	err = eventsHandler.HandleSaveBlockEvents(blockData)
-	require.Equal(t, process.ErrNilBlockHeader, err)
-	require.Equal(t, 0, pushCalls)
-
-	err = eventsHandler.HandleSaveBlockEvents(blockData)
-	require.Nil(t, err)
-	require.Equal(t, 1, pushCalls)
+	// the delivery stalls on the failing result: nothing is published and no marker is claimed, on every retry
+	for i := 0; i < 2; i++ {
+		err = eventsHandler.HandleSaveBlockEvents(blockData)
+		require.Equal(t, process.ErrNilBlockHeader, err)
+		require.Equal(t, 0, pushCalls)
+		require.False(t, locker.HasKey("execHash1"))
+		require.False(t, locker.HasKey("execHash2"))
+	}
 }
 
 func TestHandleSaveBlockEventsV3_ConcurrentDuplicateDeliveries_NoInterleaving(t *testing.T) {
@@ -1239,4 +1213,64 @@ func TestHandleSaveBlockEventsV3_FailedBatchLockReleaseShouldRetryUntilItSucceed
 	require.Nil(t, err)
 	require.Equal(t, 3, locker.NumUnlockCalls(batchLockKey))
 	require.False(t, locker.HasKey(batchLockKey))
+}
+
+func TestHandleSaveBlockEventsV3_FailedCheckShouldNotPublishAnyResult(t *testing.T) {
+	t.Parallel()
+
+	expectedErr := errors.New("message too large")
+	header := &block.HeaderV3{ShardID: 2}
+	headerHash := []byte("proposedHeaderHash")
+	batchLockKey := "v3batchlock_" + hex.EncodeToString(headerHash)
+	blockData := data.ArgsSaveBlockData{HeaderHash: headerHash, Header: header}
+
+	locker := mocks.NewLockerMock()
+	publishedHashes := make([]string, 0)
+	checkedHashes := make([]string, 0)
+	tooLarge := "execHash2"
+
+	args := createMockEventsHandlerArgs()
+	args.CheckDuplicates = true
+	args.Locker = locker
+	args.Publisher = &mocks.PublisherStub{
+		BroadcastCalled: func(events data.BlockEvents) {
+			publishedHashes = append(publishedHashes, events.Hash)
+		},
+		CheckSaveBlockMessagesCalled: func(messages data.SaveBlockMessages) error {
+			checkedHashes = append(checkedHashes, messages.Events.Hash)
+			if messages.Events.Hash == tooLarge {
+				return expectedErr
+			}
+
+			return nil
+		},
+	}
+	args.EventsInterceptor = &mocks.EventsInterceptorStub{
+		ProcessBlockEventsV3Called: func(eventsData *data.ArgsSaveBlockData) ([]*data.InterceptorBlockData, error) {
+			return []*data.InterceptorBlockData{
+				{Hash: "execHash1", Header: header, Nonce: 1},
+				{Hash: "execHash2", Header: header, Nonce: 2},
+				{Hash: "execHash3", Header: header, Nonce: 3},
+			}, nil
+		},
+	}
+
+	eventsHandler, err := process.NewEventsHandler(args)
+	require.Nil(t, err)
+
+	// the second result fails its check: the first one is not published, on any retry
+	for i := 0; i < 3; i++ {
+		err = eventsHandler.HandleSaveBlockEvents(blockData)
+		require.Equal(t, expectedErr, err)
+		require.Empty(t, publishedHashes)
+		require.False(t, locker.HasKey("execHash1"))
+		require.False(t, locker.HasKey(batchLockKey))
+	}
+	require.Equal(t, []string{"execHash1", "execHash2", "execHash1", "execHash2", "execHash1", "execHash2"}, checkedHashes)
+
+	// once the result fits, the whole delivery is published, in order
+	tooLarge = ""
+	err = eventsHandler.HandleSaveBlockEvents(blockData)
+	require.Nil(t, err)
+	require.Equal(t, []string{"execHash1", "execHash2", "execHash3"}, publishedHashes)
 }

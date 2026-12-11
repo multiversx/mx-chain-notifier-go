@@ -129,16 +129,37 @@ func (eh *eventsHandler) handleSaveBlockEvents(
 	shardID uint32,
 	nonce uint64,
 ) error {
+	messages, err := createSaveBlockMessages(eventsData, headerTimeStamp, headerTimeStampMs, shardID, nonce)
+	if err != nil {
+		return err
+	}
+
+	// check all the messages before publishing any of them, so that a message which cannot be
+	// published (for example, one that is too large) does not leave the block partially published
+	err = eh.publisher.CheckSaveBlockMessages(messages)
+	if err != nil {
+		return err
+	}
+
+	return eh.publishSaveBlockMessages(messages)
+}
+
+// createSaveBlockMessages builds the messages that are published for a saved block
+func createSaveBlockMessages(
+	eventsData *data.InterceptorBlockData,
+	headerTimeStamp uint64,
+	headerTimeStampMs uint64,
+	shardID uint32,
+	nonce uint64,
+) (data.SaveBlockMessages, error) {
 	if eventsData == nil {
-		return ErrNilEventsInterceptor
+		return data.SaveBlockMessages{}, ErrNilEventsInterceptor
 	}
 	if check.IfNil(eventsData.Header) {
-		return ErrNilBlockHeader
+		return data.SaveBlockMessages{}, ErrNilBlockHeader
 	}
 
-	t := time.Now()
-
-	messages := data.SaveBlockMessages{
+	return data.SaveBlockMessages{
 		Events: data.BlockEvents{
 			Hash:        eventsData.Hash,
 			ShardID:     shardID,
@@ -170,16 +191,14 @@ func (eh *eventsHandler) handleSaveBlockEvents(
 			Nonce:                    nonce,
 			StateAccessesPerAccounts: eventsData.StateAccessesPerAccounts,
 		},
-	}
+	}, nil
+}
 
-	// check all the messages before publishing any of them, so that a message which cannot be
-	// published (for example, one that is too large) does not leave the block partially published
-	err := eh.publisher.CheckSaveBlockMessages(messages)
-	if err != nil {
-		return err
-	}
+// publishSaveBlockMessages publishes the messages of a saved block, which have already been checked
+func (eh *eventsHandler) publishSaveBlockMessages(messages data.SaveBlockMessages) error {
+	t := time.Now()
 
-	err = eh.handlePushEvents(messages.Events)
+	err := eh.handlePushEvents(messages.Events)
 	if err != nil {
 		return err
 	}
@@ -205,13 +224,13 @@ func (eh *eventsHandler) handleSaveBlockEvents(
 	}
 
 	log.Info("processed block events",
-		"block hash", eventsData.Hash,
-		"shard", shardID,
-		"nonce", nonce,
-		"num events", len(eventsData.LogEvents),
-		"num txs", len(eventsData.Txs),
-		"num scrs", len(eventsData.Scrs),
-		"num state accesses accounts", len(eventsData.StateAccessesPerAccounts),
+		"block hash", messages.Events.Hash,
+		"shard", messages.Events.ShardID,
+		"nonce", messages.StateAccesses.Nonce,
+		"num events", len(messages.Events.Events),
+		"num txs", len(messages.Txs.Txs),
+		"num scrs", len(messages.Scrs.Scrs),
+		"num state accesses accounts", len(messages.StateAccesses.StateAccessesPerAccounts),
 		"duration", time.Since(t),
 	)
 
@@ -241,20 +260,38 @@ func (eh *eventsHandler) handleSaveBlockEventsV3(allEvents data.ArgsSaveBlockDat
 
 	shardID := allEvents.Header.GetShardID()
 
+	// build and check the messages of every execution result before publishing the first one, so that a result
+	// which cannot be published (for example, one that is too large) does not leave the delivery partially
+	// published, with the results before it published again on every retry
+	resultsMessages := make([]data.SaveBlockMessages, 0, len(executionResultsData))
 	for _, executionResultData := range executionResultsData {
-		shouldProcess := eh.shouldProcessSaveBlockEvents(executionResultData.Hash)
-		if !shouldProcess {
-			continue
-		}
-
 		timeStampSec := common.ConvertTimeStampMsToSec(executionResultData.TimeStampMs) // this is used for backwards compatibility
-		err = eh.handleSaveBlockEvents(
+		messages, errCreate := createSaveBlockMessages(
 			executionResultData,
 			timeStampSec,
 			executionResultData.TimeStampMs,
 			shardID,
 			executionResultData.Nonce,
 		)
+		if errCreate != nil {
+			return errCreate
+		}
+
+		err = eh.publisher.CheckSaveBlockMessages(messages)
+		if err != nil {
+			return err
+		}
+
+		resultsMessages = append(resultsMessages, messages)
+	}
+
+	for i, executionResultData := range executionResultsData {
+		shouldProcess := eh.shouldProcessSaveBlockEvents(executionResultData.Hash)
+		if !shouldProcess {
+			continue
+		}
+
+		err = eh.publishSaveBlockMessages(resultsMessages[i])
 		if err != nil {
 			eh.releaseProcessedMarker(common.PushLogsAndEvents, executionResultData.Hash)
 			return err
