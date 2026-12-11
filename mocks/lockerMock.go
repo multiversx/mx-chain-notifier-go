@@ -10,7 +10,7 @@ import (
 var ErrLockerMockUnlockFailed = errors.New("locker mock: unlock failed")
 
 // LockerMock is a LockService that keeps its keys in memory, so that a key set by
-// IsEventProcessed or TryLock really exists until Unlock removes it. Unlock can be set to fail.
+// MarkEventProcessed or TryLock really exists until Unlock removes it. Unlock can be set to fail.
 type LockerMock struct {
 	mut              sync.Mutex
 	keys             map[string]struct{}
@@ -52,9 +52,18 @@ func (lm *LockerMock) NumUnlockCalls(key string) int {
 	return lm.unlockCallsByKey[key]
 }
 
-// IsEventProcessed sets the key and returns true if it was not already set
-func (lm *LockerMock) IsEventProcessed(_ context.Context, blockHash string) (bool, error) {
-	return lm.setIfAbsent(blockHash), nil
+// WasEventProcessed returns true if the key is set
+func (lm *LockerMock) WasEventProcessed(_ context.Context, key string) (bool, error) {
+	return lm.HasKey(key), nil
+}
+
+// MarkEventProcessed sets the key
+func (lm *LockerMock) MarkEventProcessed(_ context.Context, key string) error {
+	lm.mut.Lock()
+	defer lm.mut.Unlock()
+
+	lm.keys[key] = struct{}{}
+	return nil
 }
 
 // TryLock sets the key and returns true if it was not already set

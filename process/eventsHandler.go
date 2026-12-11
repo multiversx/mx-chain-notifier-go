@@ -21,6 +21,7 @@ const (
 	revertKeyPrefix        = "revert_"
 	finalizedKeyPrefix     = "finalized_"
 	v3BatchLockPrefix      = "v3batchlock_"
+	eventLockPrefix        = "eventlock_"
 
 	rabbitmqMetricPrefix = "RabbitMQ"
 	redisMetricPrefix    = "Redis"
@@ -89,17 +90,9 @@ func (eh *eventsHandler) HandleSaveBlockEvents(allEvents data.ArgsSaveBlockData)
 	}
 
 	blockHash := hex.EncodeToString(allEvents.HeaderHash)
-	shouldProcessPushEvents := eh.shouldProcessSaveBlockEvents(blockHash)
-	if !shouldProcessPushEvents {
-		return nil
-	}
-
-	err := eh.handleSaveBlockEventsLegacy(allEvents)
-	if err != nil {
-		eh.releaseProcessedMarker(common.PushLogsAndEvents, blockHash)
-	}
-
-	return err
+	return eh.processEventOnce(common.PushLogsAndEvents, blockHash, func() error {
+		return eh.handleSaveBlockEventsLegacy(allEvents)
+	})
 }
 
 func (eh *eventsHandler) handleSaveBlockEventsLegacy(allEvents data.ArgsSaveBlockData) error {
@@ -243,14 +236,16 @@ func (eh *eventsHandler) handleSaveBlockEventsV3(allEvents data.ArgsSaveBlockDat
 
 		// temporary lock with defer for the execution results batch
 		// this is needed to avoid concurrent triggers for partially processed batches
-		acquired := eh.tryLockV3BatchWithRetry(lockKey)
+		acquired := eh.tryLockWithRetry(lockKey, "v3 batch lock")
 		if !acquired {
-			log.Debug("received duplicate v3 block events while already being processed, skipping",
+			// the batch is being processed by another request, which might still fail: answer with an error,
+			// so that the batch is sent again, and not skipped
+			log.Debug("received v3 block events that are being processed by another request",
 				"lock key", lockKey,
 			)
-			return nil
+			return fmt.Errorf("%w, v3 batch lock key %s", ErrEventInProgress, lockKey)
 		}
-		defer eh.unlockV3Batch(lockKey)
+		defer eh.unlockWithRetry(lockKey, "v3 batch lock")
 	}
 
 	executionResultsData, err := eh.eventsInterceptor.ProcessBlockEventsV3(&allEvents)
@@ -286,14 +281,11 @@ func (eh *eventsHandler) handleSaveBlockEventsV3(allEvents data.ArgsSaveBlockDat
 	}
 
 	for i, executionResultData := range executionResultsData {
-		shouldProcess := eh.shouldProcessSaveBlockEvents(executionResultData.Hash)
-		if !shouldProcess {
-			continue
-		}
-
-		err = eh.publishSaveBlockMessages(resultsMessages[i])
+		messages := resultsMessages[i]
+		err = eh.processEventOnce(common.PushLogsAndEvents, executionResultData.Hash, func() error {
+			return eh.publishSaveBlockMessages(messages)
+		})
 		if err != nil {
-			eh.releaseProcessedMarker(common.PushLogsAndEvents, executionResultData.Hash)
 			return err
 		}
 	}
@@ -325,23 +317,6 @@ func (eh *eventsHandler) handlePushEvents(events data.BlockEvents) error {
 	return err
 }
 
-func (eh *eventsHandler) shouldProcessSaveBlockEvents(blockHash string) bool {
-	shouldProcessEvents := true
-	if eh.checkDuplicates {
-		shouldProcessEvents = eh.tryCheckProcessedWithRetry(common.PushLogsAndEvents, blockHash)
-	}
-
-	if !shouldProcessEvents {
-		log.Debug("received duplicated push events, skipping",
-			"block hash", blockHash,
-		)
-
-		return false
-	}
-
-	return true
-}
-
 // HandleRevertEvents will handle revents events received from observer
 func (eh *eventsHandler) HandleRevertEvents(revertBlock data.RevertBlock) error {
 	if revertBlock.Hash == "" {
@@ -351,32 +326,18 @@ func (eh *eventsHandler) HandleRevertEvents(revertBlock data.RevertBlock) error 
 		return nil
 	}
 
-	shouldProcessRevert := true
-	if eh.checkDuplicates {
-		shouldProcessRevert = eh.tryCheckProcessedWithRetry(common.RevertBlockEvents, revertBlock.Hash)
-	}
-
-	if !shouldProcessRevert {
-		log.Debug("received duplicated events, skipping", "event", common.RevertBlockEvents,
+	return eh.processEventOnce(common.RevertBlockEvents, revertBlock.Hash, func() error {
+		log.Info("received", "event", common.RevertBlockEvents,
 			"block hash", revertBlock.Hash,
+			"shard", revertBlock.ShardID,
+			"nonce", revertBlock.Nonce,
 		)
-		return nil
-	}
 
-	log.Info("received", "event", common.RevertBlockEvents,
-		"block hash", revertBlock.Hash,
-		"shard", revertBlock.ShardID,
-		"nonce", revertBlock.Nonce,
-	)
-
-	t := time.Now()
-	err := eh.publisher.BroadcastRevert(revertBlock)
-	eh.metricsHandler.AddRequest(getRabbitOpID(common.RevertBlockEvents), time.Since(t))
-	if err != nil {
-		eh.releaseProcessedMarker(common.RevertBlockEvents, revertBlock.Hash)
-	}
-
-	return err
+		t := time.Now()
+		err := eh.publisher.BroadcastRevert(revertBlock)
+		eh.metricsHandler.AddRequest(getRabbitOpID(common.RevertBlockEvents), time.Since(t))
+		return err
+	})
 }
 
 // HandleFinalizedEvents will handle finalized events received from observer
@@ -387,30 +348,17 @@ func (eh *eventsHandler) HandleFinalizedEvents(finalizedBlock data.FinalizedBloc
 		)
 		return nil
 	}
-	shouldProcessFinalized := true
-	if eh.checkDuplicates {
-		shouldProcessFinalized = eh.tryCheckProcessedWithRetry(common.FinalizedBlockEvents, finalizedBlock.Hash)
-	}
 
-	if !shouldProcessFinalized {
-		log.Debug("received duplicated events, skipping", "event", common.FinalizedBlockEvents,
+	return eh.processEventOnce(common.FinalizedBlockEvents, finalizedBlock.Hash, func() error {
+		log.Debug("received", "event", common.FinalizedBlockEvents,
 			"block hash", finalizedBlock.Hash,
 		)
-		return nil
-	}
 
-	log.Debug("received", "event", common.FinalizedBlockEvents,
-		"block hash", finalizedBlock.Hash,
-	)
-
-	t := time.Now()
-	err := eh.publisher.BroadcastFinalized(finalizedBlock)
-	eh.metricsHandler.AddRequest(getRabbitOpID(common.FinalizedBlockEvents), time.Since(t))
-	if err != nil {
-		eh.releaseProcessedMarker(common.FinalizedBlockEvents, finalizedBlock.Hash)
-	}
-
-	return err
+		t := time.Now()
+		err := eh.publisher.BroadcastFinalized(finalizedBlock)
+		eh.metricsHandler.AddRequest(getRabbitOpID(common.FinalizedBlockEvents), time.Since(t))
+		return err
+	})
 }
 
 // handleBlockTxs will handle txs events received from observer
@@ -464,69 +412,89 @@ func (eh *eventsHandler) handleStateAccesses(stateAccesses data.BlockStateAccess
 	return err
 }
 
-func (eh *eventsHandler) tryCheckProcessedWithRetry(id, blockHash string) bool {
-	var err error
-	var setSuccessful bool
-
-	prefix := getPrefixLockerKey(id)
-	key := prefix + blockHash
-
-	for {
-		t := time.Now()
-		setSuccessful, err = eh.locker.IsEventProcessed(context.Background(), key)
-		eh.metricsHandler.AddRequest(getRedisOpID(id), time.Since(t))
-
-		if err == nil {
-			break
-		}
-
-		hasConnection := eh.locker.HasConnection(context.Background())
-		log.Error("failed to check event in locker", "error", err.Error(), "has connection", hasConnection)
-		waitBeforeLockerRetry(hasConnection)
-	}
-
-	log.Trace("locker", "event", id, "block hash", blockHash, "succeeded", setSuccessful)
-
-	return setSuccessful
-}
-
-// releaseProcessedMarker removes the duplicates check marker of a block that could not be published,
-// so that the block is published, and not skipped as a duplicate, when it is received again
-func (eh *eventsHandler) releaseProcessedMarker(id, blockHash string) {
+// processEventOnce calls process, unless the event was already processed. With duplicates check enabled:
+//   - the event lock is taken for the duration of the call. A request that cannot take it gets
+//     ErrEventInProgress, because the request holding it might still fail: the event is then sent again,
+//     and not skipped as a duplicate;
+//   - the processed marker is set only after process succeeds, and it is never removed, so a request
+//     that finds it can safely skip the event.
+func (eh *eventsHandler) processEventOnce(id, blockHash string, process func() error) error {
 	if !eh.checkDuplicates {
-		return
+		return process()
 	}
 
 	key := getPrefixLockerKey(id) + blockHash
-	eh.unlockWithRetry(key, "processed marker")
+	lockKey := eventLockPrefix + key
+
+	acquired := eh.tryLockWithRetry(lockKey, "event lock")
+	if !acquired {
+		log.Debug("received events that are being processed by another request", "event", id, "block hash", blockHash)
+		return fmt.Errorf("%w, event %s, block hash %s", ErrEventInProgress, id, blockHash)
+	}
+	defer eh.unlockWithRetry(lockKey, "event lock")
+
+	processed := eh.wasEventProcessedWithRetry(id, key)
+	if processed {
+		log.Debug("received duplicated events, skipping", "event", id, "block hash", blockHash)
+		return nil
+	}
+
+	err := process()
+	if err != nil {
+		return err
+	}
+
+	eh.markEventProcessedWithRetry(key)
+
+	return nil
 }
 
-func (eh *eventsHandler) tryLockV3BatchWithRetry(key string) bool {
-	var err error
-	var acquired bool
-
+func (eh *eventsHandler) wasEventProcessedWithRetry(id, key string) bool {
 	for {
-		acquired, err = eh.locker.TryLock(context.Background(), key)
+		t := time.Now()
+		processed, err := eh.locker.WasEventProcessed(context.Background(), key)
+		eh.metricsHandler.AddRequest(getRedisOpID(id), time.Since(t))
 		if err == nil {
-			break
+			return processed
 		}
 
 		hasConnection := eh.locker.HasConnection(context.Background())
-		log.Error("failed to acquire v3 batch lock", "error", err.Error(), "has connection", hasConnection)
+		log.Error("failed to check event in locker", "key", key, "error", err.Error(), "has connection", hasConnection)
 		waitBeforeLockerRetry(hasConnection)
 	}
-
-	return acquired
 }
 
-func (eh *eventsHandler) unlockV3Batch(key string) {
-	eh.unlockWithRetry(key, "v3 batch lock")
+// markEventProcessedWithRetry retries until the processed marker is set. Giving up would make a retry
+// of the event publish it again. While this loop runs, the event lock is held, so retries get an error.
+func (eh *eventsHandler) markEventProcessedWithRetry(key string) {
+	for {
+		err := eh.locker.MarkEventProcessed(context.Background(), key)
+		if err == nil {
+			return
+		}
+
+		hasConnection := eh.locker.HasConnection(context.Background())
+		log.Error("failed to set processed marker, will retry", "key", key, "error", err.Error(), "has connection", hasConnection)
+		waitBeforeLockerRetry(hasConnection)
+	}
 }
 
-// unlockWithRetry deletes the provided key from the locker, retrying until it succeeds. Giving up is
-// not an option: a processed marker that is left behind makes the retry of a failed block be
-// skipped as a duplicate, and a v3 batch lock that is left behind makes the retries of the batch
-// be skipped as already being processed. In both cases events would be lost.
+func (eh *eventsHandler) tryLockWithRetry(key string, description string) bool {
+	for {
+		acquired, err := eh.locker.TryLock(context.Background(), key)
+		if err == nil {
+			return acquired
+		}
+
+		hasConnection := eh.locker.HasConnection(context.Background())
+		log.Error("failed to acquire "+description, "key", key, "error", err.Error(), "has connection", hasConnection)
+		waitBeforeLockerRetry(hasConnection)
+	}
+}
+
+// unlockWithRetry deletes the provided lock from the locker, retrying until it succeeds. Giving up
+// would leave the lock behind, and the retries of the event would be answered with an error until it
+// expires. While this loop runs, the retries are answered with an error, so the event is not skipped.
 func (eh *eventsHandler) unlockWithRetry(key string, description string) {
 	for {
 		err := eh.locker.Unlock(context.Background(), key)

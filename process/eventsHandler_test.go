@@ -28,8 +28,8 @@ func createMockEventsHandlerArgs() process.ArgsEventsHandler {
 			HasConnectionCalled: func(ctx context.Context) bool {
 				return true
 			},
-			IsEventProcessedCalled: func(ctx context.Context, blockHash string) (bool, error) {
-				return true, nil
+			WasEventProcessedCalled: func(ctx context.Context, key string) (bool, error) {
+				return false, nil
 			},
 		},
 		Publisher:            &mocks.PublisherStub{},
@@ -105,8 +105,8 @@ func TestHandleSaveBlockEvents_ShouldFail(t *testing.T) {
 		args.CheckDuplicates = true
 
 		args.Locker = &mocks.LockerStub{
-			IsEventProcessedCalled: func(ctx context.Context, blockHash string) (bool, error) {
-				return false, nil
+			WasEventProcessedCalled: func(ctx context.Context, key string) (bool, error) {
+				return true, nil
 			},
 		}
 
@@ -133,8 +133,8 @@ func TestHandleSaveBlockEvents_ShouldFail(t *testing.T) {
 		args.CheckDuplicates = true
 
 		args.Locker = &mocks.LockerStub{
-			IsEventProcessedCalled: func(ctx context.Context, blockHash string) (bool, error) {
-				return true, nil
+			WasEventProcessedCalled: func(ctx context.Context, key string) (bool, error) {
+				return false, nil
 			},
 		}
 
@@ -163,8 +163,8 @@ func TestHandleSaveBlockEvents_ShouldFail(t *testing.T) {
 		args.CheckDuplicates = true
 
 		args.Locker = &mocks.LockerStub{
-			IsEventProcessedCalled: func(ctx context.Context, blockHash string) (bool, error) {
-				return true, nil
+			WasEventProcessedCalled: func(ctx context.Context, key string) (bool, error) {
+				return false, nil
 			},
 		}
 
@@ -489,44 +489,7 @@ func TestHandleSaveBlockEventsV3_ConcurrentDuplicateDeliveries_NoInterleaving(t 
 	args := createMockEventsHandlerArgs()
 	args.CheckDuplicates = true
 
-	var lockMu sync.Mutex
-	locked := false
-
-	var claimMu sync.Mutex
-	claimed := make(map[string]bool)
-
-	args.Locker = &mocks.LockerStub{
-		TryLockCalled: func(ctx context.Context, key string) (bool, error) {
-			lockMu.Lock()
-			defer lockMu.Unlock()
-
-			if locked {
-				return false, nil
-			}
-			locked = true
-			return true, nil
-		},
-		UnlockCalled: func(ctx context.Context, key string) error {
-			lockMu.Lock()
-			defer lockMu.Unlock()
-
-			locked = false
-			return nil
-		},
-		IsEventProcessedCalled: func(ctx context.Context, blockHash string) (bool, error) {
-			claimMu.Lock()
-			defer claimMu.Unlock()
-
-			if claimed[blockHash] {
-				return false, nil
-			}
-			claimed[blockHash] = true
-			return true, nil
-		},
-		HasConnectionCalled: func(ctx context.Context) bool {
-			return true
-		},
-	}
+	args.Locker = mocks.NewLockerMock()
 
 	args.EventsInterceptor = &mocks.EventsInterceptorStub{
 		ProcessBlockEventsV3Called: func(eventsData *data.ArgsSaveBlockData) ([]*data.InterceptorBlockData, error) {
@@ -562,15 +525,24 @@ func TestHandleSaveBlockEventsV3_ConcurrentDuplicateDeliveries_NoInterleaving(t 
 	}
 
 	const numConcurrentDeliveries = 5
+	errs := make(chan error, numConcurrentDeliveries)
 	wg := &sync.WaitGroup{}
 	wg.Add(numConcurrentDeliveries)
 	for i := 0; i < numConcurrentDeliveries; i++ {
 		go func() {
 			defer wg.Done()
-			_ = eventsHandler.HandleSaveBlockEvents(blockData)
+			errs <- eventsHandler.HandleSaveBlockEvents(blockData)
 		}()
 	}
 	wg.Wait()
+	close(errs)
+
+	// a delivery that finds the batch being processed gets an error, so that it is sent again
+	for errDelivery := range errs {
+		if errDelivery != nil {
+			require.True(t, errors.Is(errDelivery, process.ErrEventInProgress))
+		}
+	}
 
 	require.Equal(t, numExecResults, len(publishedNonces))
 	for i, nonce := range publishedNonces {
@@ -578,45 +550,103 @@ func TestHandleSaveBlockEventsV3_ConcurrentDuplicateDeliveries_NoInterleaving(t 
 	}
 }
 
-func TestShouldProcessSaveBlockEvents(t *testing.T) {
+func TestProcessEventOnce(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should process", func(t *testing.T) {
+	t.Run("duplicates check disabled, should always process", func(t *testing.T) {
 		t.Parallel()
 
+		locker := mocks.NewLockerMock()
 		args := createMockEventsHandlerArgs()
-		args.CheckDuplicates = true
-
-		args.Locker = &mocks.LockerStub{
-			IsEventProcessedCalled: func(ctx context.Context, blockHash string) (bool, error) {
-				return true, nil
-			},
-		}
+		args.CheckDuplicates = false
+		args.Locker = locker
 
 		eventsHandler, err := process.NewEventsHandler(args)
 		require.Nil(t, err)
 
-		shouldProcess := eventsHandler.ShouldProcessSaveBlockEvents("blockHash1")
-		require.True(t, shouldProcess)
+		numCalls := 0
+		for i := 0; i < 2; i++ {
+			err = eventsHandler.ProcessEventOnce(common.PushLogsAndEvents, "hash", func() error {
+				numCalls++
+				return nil
+			})
+			require.Nil(t, err)
+		}
+		require.Equal(t, 2, numCalls)
+		require.False(t, locker.HasKey("hash"))
 	})
 
-	t.Run("duplicated events, should not process", func(t *testing.T) {
+	t.Run("should process once, and skip duplicates", func(t *testing.T) {
 		t.Parallel()
 
+		locker := mocks.NewLockerMock()
 		args := createMockEventsHandlerArgs()
 		args.CheckDuplicates = true
-
-		args.Locker = &mocks.LockerStub{
-			IsEventProcessedCalled: func(ctx context.Context, blockHash string) (bool, error) {
-				return false, nil
-			},
-		}
+		args.Locker = locker
 
 		eventsHandler, err := process.NewEventsHandler(args)
 		require.Nil(t, err)
 
-		shouldProcess := eventsHandler.ShouldProcessSaveBlockEvents("blockHash1")
-		require.False(t, shouldProcess)
+		numCalls := 0
+		for i := 0; i < 2; i++ {
+			err = eventsHandler.ProcessEventOnce(common.RevertBlockEvents, "hash", func() error {
+				numCalls++
+				return nil
+			})
+			require.Nil(t, err)
+		}
+		require.Equal(t, 1, numCalls)
+		require.True(t, locker.HasKey("revert_hash"))
+		require.False(t, locker.HasKey("eventlock_revert_hash"))
+	})
+
+	t.Run("failed process should not set the marker", func(t *testing.T) {
+		t.Parallel()
+
+		expectedErr := errors.New("expected error")
+		locker := mocks.NewLockerMock()
+		args := createMockEventsHandlerArgs()
+		args.CheckDuplicates = true
+		args.Locker = locker
+
+		eventsHandler, err := process.NewEventsHandler(args)
+		require.Nil(t, err)
+
+		err = eventsHandler.ProcessEventOnce(common.PushLogsAndEvents, "hash", func() error {
+			return expectedErr
+		})
+		require.Equal(t, expectedErr, err)
+		require.False(t, locker.HasKey("hash"))
+		require.False(t, locker.HasKey("eventlock_hash"))
+
+		numCalls := 0
+		err = eventsHandler.ProcessEventOnce(common.PushLogsAndEvents, "hash", func() error {
+			numCalls++
+			return nil
+		})
+		require.Nil(t, err)
+		require.Equal(t, 1, numCalls)
+		require.True(t, locker.HasKey("hash"))
+	})
+
+	t.Run("event being processed by another request should return error", func(t *testing.T) {
+		t.Parallel()
+
+		locker := mocks.NewLockerMock()
+		_, _ = locker.TryLock(context.Background(), "eventlock_finalized_hash")
+		args := createMockEventsHandlerArgs()
+		args.CheckDuplicates = true
+		args.Locker = locker
+
+		eventsHandler, err := process.NewEventsHandler(args)
+		require.Nil(t, err)
+
+		err = eventsHandler.ProcessEventOnce(common.FinalizedBlockEvents, "hash", func() error {
+			require.Fail(t, "should not process")
+			return nil
+		})
+		require.True(t, errors.Is(err, process.ErrEventInProgress))
+		require.True(t, locker.HasKey("eventlock_finalized_hash"))
 	})
 }
 
@@ -713,8 +743,8 @@ func TestHandleRevertEvents(t *testing.T) {
 			},
 		}
 		args.Locker = &mocks.LockerStub{
-			IsEventProcessedCalled: func(ctx context.Context, blockHash string) (bool, error) {
-				return false, nil
+			WasEventProcessedCalled: func(ctx context.Context, key string) (bool, error) {
+				return true, nil
 			},
 		}
 
@@ -764,8 +794,8 @@ func TestHandleFinalizedEvents(t *testing.T) {
 			},
 		}
 		args.Locker = &mocks.LockerStub{
-			IsEventProcessedCalled: func(ctx context.Context, blockHash string) (bool, error) {
-				return false, nil
+			WasEventProcessedCalled: func(ctx context.Context, key string) (bool, error) {
+				return true, nil
 			},
 		}
 
@@ -880,7 +910,7 @@ func TestHandleBlockEventsWithOrderEvents(t *testing.T) {
 	})
 }
 
-func TestTryCheckProcessedWithRetry(t *testing.T) {
+func TestWasEventProcessedWithRetry(t *testing.T) {
 	t.Parallel()
 
 	hash := "hash1"
@@ -892,7 +922,7 @@ func TestTryCheckProcessedWithRetry(t *testing.T) {
 		args := createMockEventsHandlerArgs()
 		args.CheckDuplicates = true
 		args.Locker = &mocks.LockerStub{
-			IsEventProcessedCalled: func(ctx context.Context, blockHash string) (bool, error) {
+			WasEventProcessedCalled: func(ctx context.Context, key string) (bool, error) {
 				return false, nil
 			},
 		}
@@ -900,7 +930,7 @@ func TestTryCheckProcessedWithRetry(t *testing.T) {
 		eventsHandler, err := process.NewEventsHandler(args)
 		require.Nil(t, err)
 
-		ok := eventsHandler.TryCheckProcessedWithRetry(prefix, hash)
+		ok := eventsHandler.WasEventProcessedWithRetry(prefix, hash)
 		require.False(t, ok)
 	})
 
@@ -910,7 +940,7 @@ func TestTryCheckProcessedWithRetry(t *testing.T) {
 		args := createMockEventsHandlerArgs()
 		args.CheckDuplicates = true
 		args.Locker = &mocks.LockerStub{
-			IsEventProcessedCalled: func(ctx context.Context, blockHash string) (bool, error) {
+			WasEventProcessedCalled: func(ctx context.Context, key string) (bool, error) {
 				return true, nil
 			},
 		}
@@ -918,7 +948,7 @@ func TestTryCheckProcessedWithRetry(t *testing.T) {
 		eventsHandler, err := process.NewEventsHandler(args)
 		require.Nil(t, err)
 
-		ok := eventsHandler.TryCheckProcessedWithRetry(prefix, hash)
+		ok := eventsHandler.WasEventProcessedWithRetry(prefix, hash)
 		require.True(t, ok)
 	})
 
@@ -930,7 +960,7 @@ func TestTryCheckProcessedWithRetry(t *testing.T) {
 
 		args := createMockEventsHandlerArgs()
 		args.Locker = &mocks.LockerStub{
-			IsEventProcessedCalled: func(ctx context.Context, blockHash string) (bool, error) {
+			WasEventProcessedCalled: func(ctx context.Context, key string) (bool, error) {
 				if numCallsIsProcessed > 0 {
 					return true, nil
 				}
@@ -949,7 +979,7 @@ func TestTryCheckProcessedWithRetry(t *testing.T) {
 		eventsHandler, err := process.NewEventsHandler(args)
 		require.Nil(t, err)
 
-		ok := eventsHandler.TryCheckProcessedWithRetry(prefix, hash)
+		ok := eventsHandler.WasEventProcessedWithRetry(prefix, hash)
 		require.True(t, ok)
 	})
 }
@@ -967,7 +997,7 @@ func (ps *publisherStubWithError) BroadcastRevert(_ data.RevertBlock) error {
 	return ps.err
 }
 
-func TestHandleEvents_PublishFailureShouldReleaseProcessedMarker(t *testing.T) {
+func TestHandleEvents_PublishFailureShouldNotSetProcessedMarker(t *testing.T) {
 	t.Parallel()
 
 	expectedErr := errors.New("publish failed")
@@ -976,19 +1006,12 @@ func TestHandleEvents_PublishFailureShouldReleaseProcessedMarker(t *testing.T) {
 		t.Parallel()
 
 		headerHash := []byte("headerHash")
-		releasedKey := ""
+		markerKey := hex.EncodeToString(headerHash)
+		locker := mocks.NewLockerMock()
 		args := createMockEventsHandlerArgs()
 		args.CheckDuplicates = true
 		args.Publisher = &publisherStubWithError{err: expectedErr}
-		args.Locker = &mocks.LockerStub{
-			IsEventProcessedCalled: func(ctx context.Context, blockHash string) (bool, error) {
-				return true, nil
-			},
-			UnlockCalled: func(ctx context.Context, key string) error {
-				releasedKey = key
-				return nil
-			},
-		}
+		args.Locker = locker
 		args.EventsInterceptor = &mocks.EventsInterceptorStub{
 			ProcessBlockEventsCalled: func(eventsData *data.ArgsSaveBlockData) (*data.InterceptorBlockData, error) {
 				return &data.InterceptorBlockData{
@@ -1006,32 +1029,26 @@ func TestHandleEvents_PublishFailureShouldReleaseProcessedMarker(t *testing.T) {
 			Header:     &block.HeaderV2{Header: &block.Header{}},
 		})
 		require.Equal(t, expectedErr, err)
-		require.Equal(t, hex.EncodeToString(headerHash), releasedKey)
+		require.False(t, locker.HasKey(markerKey))
+		require.False(t, locker.HasKey("eventlock_"+markerKey))
 	})
 
 	t.Run("revert events", func(t *testing.T) {
 		t.Parallel()
 
-		releasedKey := ""
+		locker := mocks.NewLockerMock()
 		args := createMockEventsHandlerArgs()
 		args.CheckDuplicates = true
 		args.Publisher = &publisherStubWithError{err: expectedErr}
-		args.Locker = &mocks.LockerStub{
-			IsEventProcessedCalled: func(ctx context.Context, blockHash string) (bool, error) {
-				return true, nil
-			},
-			UnlockCalled: func(ctx context.Context, key string) error {
-				releasedKey = key
-				return nil
-			},
-		}
+		args.Locker = locker
 
 		eventsHandler, err := process.NewEventsHandler(args)
 		require.Nil(t, err)
 
 		err = eventsHandler.HandleRevertEvents(data.RevertBlock{Hash: "hash1"})
 		require.Equal(t, expectedErr, err)
-		require.Equal(t, "revert_hash1", releasedKey)
+		require.False(t, locker.HasKey("revert_hash1"))
+		require.False(t, locker.HasKey("eventlock_revert_hash1"))
 	})
 }
 
@@ -1086,15 +1103,16 @@ func (ps *publisherStubWithBroadcastFunc) Broadcast(events data.BlockEvents) err
 	return ps.broadcastFunc(events)
 }
 
-func TestHandleEvents_ReleaseProcessedMarkerShouldRetryUntilItSucceeds(t *testing.T) {
+func TestHandleEvents_EventLockReleaseShouldRetryUntilItSucceeds(t *testing.T) {
 	t.Parallel()
 
 	expectedErr := errors.New("publish failed")
 	headerHash := []byte("headerHash")
 	markerKey := hex.EncodeToString(headerHash)
+	lockKey := "eventlock_" + markerKey
 
 	locker := mocks.NewLockerMock()
-	locker.FailNextUnlocks(markerKey, 2)
+	locker.FailNextUnlocks(lockKey, 2)
 
 	args := createMockEventsHandlerArgs()
 	args.CheckDuplicates = true
@@ -1117,11 +1135,12 @@ func TestHandleEvents_ReleaseProcessedMarkerShouldRetryUntilItSucceeds(t *testin
 		Header:     &block.HeaderV2{Header: &block.Header{}},
 	})
 	require.Equal(t, expectedErr, err)
-	require.Equal(t, 3, locker.NumUnlockCalls(markerKey))
+	require.Equal(t, 3, locker.NumUnlockCalls(lockKey))
+	require.False(t, locker.HasKey(lockKey))
 	require.False(t, locker.HasKey(markerKey))
 }
 
-func TestHandleSaveBlockEventsV3_FailedMarkerReleaseShouldNotLoseExecutionResults(t *testing.T) {
+func TestHandleSaveBlockEventsV3_FailedEventLockReleaseShouldNotLoseExecutionResults(t *testing.T) {
 	t.Parallel()
 
 	expectedErr := errors.New("publish failed")
@@ -1130,9 +1149,9 @@ func TestHandleSaveBlockEventsV3_FailedMarkerReleaseShouldNotLoseExecutionResult
 	batchLockKey := "v3batchlock_" + hex.EncodeToString(headerHash)
 
 	// the publish of the second execution result fails once, and so does the first attempt to
-	// release its processed marker
+	// release its event lock
 	locker := mocks.NewLockerMock()
-	locker.FailNextUnlocks("execHash2", 1)
+	locker.FailNextUnlocks("eventlock_execHash2", 1)
 
 	publishedHashes := make([]string, 0)
 	failedOnce := false
@@ -1171,7 +1190,8 @@ func TestHandleSaveBlockEventsV3_FailedMarkerReleaseShouldNotLoseExecutionResult
 	err = eventsHandler.HandleSaveBlockEvents(blockData)
 	require.Equal(t, expectedErr, err)
 	require.Equal(t, []string{"execHash1", "execHash2"}, publishedHashes)
-	require.Equal(t, 2, locker.NumUnlockCalls("execHash2"))
+	require.Equal(t, 2, locker.NumUnlockCalls("eventlock_execHash2"))
+	require.False(t, locker.HasKey("eventlock_execHash2"))
 	require.False(t, locker.HasKey("execHash2"))
 	require.True(t, locker.HasKey("execHash1"))
 	require.False(t, locker.HasKey(batchLockKey))
@@ -1273,4 +1293,125 @@ func TestHandleSaveBlockEventsV3_FailedCheckShouldNotPublishAnyResult(t *testing
 	err = eventsHandler.HandleSaveBlockEvents(blockData)
 	require.Nil(t, err)
 	require.Equal(t, []string{"execHash1", "execHash2", "execHash3"}, publishedHashes)
+}
+
+// lockerWithBlockingUnlock is a LockerMock whose first Unlock blocks until released, as an unlock
+// that keeps failing while Redis is unreachable would
+type lockerWithBlockingUnlock struct {
+	*mocks.LockerMock
+	unlockStarted chan struct{}
+	releaseUnlock chan struct{}
+	once          sync.Once
+}
+
+func (l *lockerWithBlockingUnlock) Unlock(ctx context.Context, key string) error {
+	l.once.Do(func() {
+		close(l.unlockStarted)
+		<-l.releaseUnlock
+	})
+
+	return l.LockerMock.Unlock(ctx, key)
+}
+
+func TestHandleSaveBlockEvents_RetryDuringLockReleaseShouldNotBeSkipped(t *testing.T) {
+	t.Parallel()
+
+	headerHash := []byte("headerHash")
+	markerKey := hex.EncodeToString(headerHash)
+	expectedErr := errors.New("publish failed")
+
+	locker := &lockerWithBlockingUnlock{
+		LockerMock:    mocks.NewLockerMock(),
+		unlockStarted: make(chan struct{}),
+		releaseUnlock: make(chan struct{}),
+	}
+
+	var mut sync.Mutex
+	numPublished := 0
+	shouldFail := true
+	args := createMockEventsHandlerArgs()
+	args.CheckDuplicates = true
+	args.Locker = locker
+	args.Publisher = &publisherStubWithBroadcastFunc{
+		broadcastFunc: func(events data.BlockEvents) error {
+			mut.Lock()
+			defer mut.Unlock()
+
+			if shouldFail {
+				shouldFail = false
+				return expectedErr
+			}
+			numPublished++
+			return nil
+		},
+	}
+	args.EventsInterceptor = &mocks.EventsInterceptorStub{
+		ProcessBlockEventsCalled: func(eventsData *data.ArgsSaveBlockData) (*data.InterceptorBlockData, error) {
+			return &data.InterceptorBlockData{
+				Hash:   "hash",
+				Header: &block.HeaderV2{Header: &block.Header{}},
+			}, nil
+		},
+	}
+
+	eventsHandler, err := process.NewEventsHandler(args)
+	require.Nil(t, err)
+
+	blockData := data.ArgsSaveBlockData{
+		HeaderHash: headerHash,
+		Header:     &block.HeaderV2{Header: &block.Header{}},
+	}
+
+	// the first request fails to publish, and is stuck releasing its lock
+	firstErr := make(chan error)
+	go func() {
+		firstErr <- eventsHandler.HandleSaveBlockEvents(blockData)
+	}()
+	<-locker.unlockStarted
+
+	// the retry arrives meanwhile: it must not be answered as a duplicate
+	err = eventsHandler.HandleSaveBlockEvents(blockData)
+	require.True(t, errors.Is(err, process.ErrEventInProgress))
+
+	close(locker.releaseUnlock)
+	require.Equal(t, expectedErr, <-firstErr)
+	require.False(t, locker.HasKey(markerKey))
+
+	// the next retry publishes the block, and the one after it is skipped as a duplicate
+	err = eventsHandler.HandleSaveBlockEvents(blockData)
+	require.Nil(t, err)
+	require.True(t, locker.HasKey(markerKey))
+	err = eventsHandler.HandleSaveBlockEvents(blockData)
+	require.Nil(t, err)
+	require.Equal(t, 1, numPublished)
+}
+
+func TestHandleSaveBlockEventsV3_BatchBeingProcessedShouldReturnError(t *testing.T) {
+	t.Parallel()
+
+	headerHash := []byte("proposedHeaderHash")
+	batchLockKey := "v3batchlock_" + hex.EncodeToString(headerHash)
+
+	locker := mocks.NewLockerMock()
+	_, _ = locker.TryLock(context.Background(), batchLockKey)
+
+	args := createMockEventsHandlerArgs()
+	args.CheckDuplicates = true
+	args.Locker = locker
+	args.EventsInterceptor = &mocks.EventsInterceptorStub{
+		ProcessBlockEventsV3Called: func(eventsData *data.ArgsSaveBlockData) ([]*data.InterceptorBlockData, error) {
+			require.Fail(t, "should not process a batch that is being processed")
+			return nil, nil
+		},
+	}
+
+	eventsHandler, err := process.NewEventsHandler(args)
+	require.Nil(t, err)
+
+	err = eventsHandler.HandleSaveBlockEvents(data.ArgsSaveBlockData{
+		HeaderHash: headerHash,
+		Header:     &block.HeaderV3{},
+	})
+	require.True(t, errors.Is(err, process.ErrEventInProgress))
+	require.True(t, locker.HasKey(batchLockKey))
 }

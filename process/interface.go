@@ -9,7 +9,8 @@ import (
 // LockService defines the behaviour of a lock service component.
 // It makes sure that a duplicated entry is not processed multiple times.
 type LockService interface {
-	IsEventProcessed(ctx context.Context, blockHash string) (bool, error)
+	WasEventProcessed(ctx context.Context, key string) (bool, error)
+	MarkEventProcessed(ctx context.Context, key string) error
 	TryLock(ctx context.Context, key string) (bool, error)
 	Unlock(ctx context.Context, key string) error
 	HasConnection(ctx context.Context) bool
