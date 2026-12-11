@@ -37,3 +37,9 @@ var ErrNilStateAccesses = errors.New("nil state accesses provided")
 
 // ErrNilExecutionResults signals that a nil execution results map has been provided
 var ErrNilExecutionResults = errors.New("nil execution results provided")
+
+// ErrPublisherClosed signals that the publisher has been closed before the item was published
+var ErrPublisherClosed = errors.New("publisher closed")
+
+// ErrEventInProgress signals that the event is being processed by another request, and that it should be sent again later
+var ErrEventInProgress = errors.New("event is being processed by another request")
