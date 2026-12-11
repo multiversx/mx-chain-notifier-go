@@ -7,9 +7,9 @@
     # It depends also if read state changes are enabled from observer nodes
     WithReadStateChanges = false
 
-    # MaxPayloadSizeInBytes is the max size of a payload received from observers and of a message
-    # published to rabbitMQ. Larger payloads are rejected. It has to be at most the rabbitMQ
-    # max_message_size.
+    # MaxPayloadSizeInBytes is the max size of a message published to rabbitMQ. A block with a larger
+    # message is not published, and an error is returned to the observer, which sends it again. It has
+    # to be at most the rabbitMQ max_message_size. Payloads received from observers are not limited by it.
     MaxPayloadSizeInBytes = 16777216
 
     # ExternalMarshaller is used for handling incoming/outcoming api requests 

@@ -48,10 +48,9 @@ func createWSHandler(wsDispatcher dispatcher.Dispatcher, marshaller marshal.Mars
 func CreateWSObserverConnector(
 	config config.WebSocketConfig,
 	facade process.EventsFacadeHandler,
-	maxPayloadSize uint64,
 ) (process.WSClient, error) {
 	if config.Enabled {
-		return createWsObsConnector(config, facade, maxPayloadSize)
+		return createWsObsConnector(config, facade)
 	}
 
 	return &disabled.WSHandler{}, nil
@@ -60,7 +59,6 @@ func CreateWSObserverConnector(
 func createWsObsConnector(
 	config config.WebSocketConfig,
 	facade process.EventsFacadeHandler,
-	maxPayloadSize uint64,
 ) (process.WSClient, error) {
 	err := checkWSObsConnectorConfig(config)
 	if err != nil {
@@ -77,7 +75,7 @@ func createWsObsConnector(
 		return nil, err
 	}
 
-	payloadHandler, err := CreatePayloadHandler(marshaller, facade, maxPayloadSize)
+	payloadHandler, err := CreatePayloadHandler(marshaller, facade)
 	if err != nil {
 		return nil, err
 	}

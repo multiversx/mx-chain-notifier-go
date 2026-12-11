@@ -16,7 +16,7 @@ func TestCreateWSObserverConnector(t *testing.T) {
 	t.Run("disabled connector does not check the config", func(t *testing.T) {
 		t.Parallel()
 
-		connector, err := CreateWSObserverConnector(config.WebSocketConfig{Enabled: false}, &mocks.FacadeStub{}, 0)
+		connector, err := CreateWSObserverConnector(config.WebSocketConfig{Enabled: false}, &mocks.FacadeStub{})
 		require.Nil(t, err)
 		require.IsType(t, &disabled.WSHandler{}, connector)
 	})
@@ -31,7 +31,7 @@ func TestCreateWSObserverConnector(t *testing.T) {
 			BlockingAckOnError: false,
 			DataMarshallerType: "json",
 		}
-		connector, err := CreateWSObserverConnector(cfg, &mocks.FacadeStub{}, 0)
+		connector, err := CreateWSObserverConnector(cfg, &mocks.FacadeStub{})
 		require.ErrorIs(t, err, common.ErrNonBlockingAckOnError)
 		require.Nil(t, connector)
 	})

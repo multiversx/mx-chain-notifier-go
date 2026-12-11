@@ -14,7 +14,7 @@ func CreateWebServerHandler(facade shared.FacadeHandler, configs config.Configs)
 		return nil, err
 	}
 
-	payloadHandler, err := CreatePayloadHandler(marshaller, facade, configs.MainConfig.General.MaxPayloadSizeInBytes)
+	payloadHandler, err := CreatePayloadHandler(marshaller, facade)
 	if err != nil {
 		return nil, err
 	}
