@@ -10,9 +10,14 @@ func NewDisabledRedlockWrapper() *disabledRedlockWrapper {
 	return &disabledRedlockWrapper{}
 }
 
-// IsEventProcessed returns true and nil
-func (drw *disabledRedlockWrapper) IsEventProcessed(_ context.Context, _ string) (bool, error) {
-	return true, nil
+// WasEventProcessed returns false and nil
+func (drw *disabledRedlockWrapper) WasEventProcessed(_ context.Context, _ string) (bool, error) {
+	return false, nil
+}
+
+// MarkEventProcessed returns nil
+func (drw *disabledRedlockWrapper) MarkEventProcessed(_ context.Context, _ string) error {
+	return nil
 }
 
 // TryLock returns true and nil

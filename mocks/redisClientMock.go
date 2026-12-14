@@ -40,6 +40,25 @@ func (rc *RedisClientMock) SetEntry(_ context.Context, key string, value bool, t
 	return false, nil
 }
 
+// UpdateEntry -
+func (rc *RedisClientMock) UpdateEntry(_ context.Context, key string, value bool, _ time.Duration) error {
+	rc.mut.Lock()
+	defer rc.mut.Unlock()
+
+	rc.entries[key] = value
+
+	return nil
+}
+
+// HasEntry -
+func (rc *RedisClientMock) HasEntry(_ context.Context, key string) (bool, error) {
+	rc.mut.Lock()
+	defer rc.mut.Unlock()
+
+	_, found := rc.entries[key]
+	return found, nil
+}
+
 // DeleteEntry -
 func (rc *RedisClientMock) DeleteEntry(_ context.Context, key string) error {
 	rc.mut.Lock()

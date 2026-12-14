@@ -3,6 +3,7 @@ package ws
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"time"
@@ -25,6 +26,10 @@ const (
 	pingPeriod       = (pongWait * 9) / 10
 	maxMsgSize       = 1024 * 1024
 	sendChanBuffSize = 256
+
+	// DefaultMaxPushMessageSize is the max size of the events message of one block, sent to one subscriber, when
+	// none is configured. It matches the default max payload size of the notifier
+	DefaultMaxPushMessageSize uint64 = 16 * 1024 * 1024
 )
 
 var (
@@ -37,6 +42,8 @@ type argsWebSocketDispatcher struct {
 	Dispatcher dispatcher.Dispatcher
 	Conn       dispatcher.WSConnection
 	Marshaller marshal.Marshalizer
+	// MaxPushMessageSize is the max size of the events message of one block; 0 selects DefaultMaxPushMessageSize
+	MaxPushMessageSize uint64
 }
 
 type websocketDispatcher struct {
@@ -48,6 +55,8 @@ type websocketDispatcher struct {
 	conn       dispatcher.WSConnection
 	dispatcher dispatcher.Dispatcher
 	marshaller marshal.Marshalizer
+
+	maxPushMessageSize uint64
 }
 
 // newWebSocketDispatcher createa a new ws dispatcher instance
@@ -62,12 +71,18 @@ func newWebSocketDispatcher(args argsWebSocketDispatcher) (*websocketDispatcher,
 		return nil, common.ErrNilMarshaller
 	}
 
+	maxPushMessageSize := args.MaxPushMessageSize
+	if maxPushMessageSize == 0 {
+		maxPushMessageSize = DefaultMaxPushMessageSize
+	}
+
 	return &websocketDispatcher{
-		id:         uuid.New(),
-		send:       make(chan []byte, sendChanBuffSize),
-		conn:       args.Conn,
-		dispatcher: args.Dispatcher,
-		marshaller: args.Marshaller,
+		id:                 uuid.New(),
+		send:               make(chan []byte, sendChanBuffSize),
+		conn:               args.Conn,
+		dispatcher:         args.Dispatcher,
+		marshaller:         args.Marshaller,
+		maxPushMessageSize: maxPushMessageSize,
 	}, nil
 }
 
@@ -121,12 +136,24 @@ func (wd *websocketDispatcher) closeSend() {
 	close(wd.send)
 }
 
-// PushEvents receives an events slice and processes it before pushing to socket
-func (wd *websocketDispatcher) PushEvents(events []data.Event) {
+// PushEvents builds the events message and pushes it to the socket. Nothing is sent if the message cannot be
+// built or is larger than the max message size, and the error is returned
+func (wd *websocketDispatcher) PushEvents(events []data.Event) error {
+	message, err := wd.PreparePushEvents(events)
+	if err != nil {
+		return err
+	}
+
+	wd.SendPushEvents(message)
+	return nil
+}
+
+// PreparePushEvents builds the message with the events of a block, as a single message, without sending it.
+// It returns ErrPushMessageTooLarge if the message is larger than the max message size
+func (wd *websocketDispatcher) PreparePushEvents(events []data.Event) ([]byte, error) {
 	eventBytes, err := wd.marshaller.Marshal(events)
 	if err != nil {
-		log.Error("failure marshalling events", "err", err.Error())
-		return
+		return nil, err
 	}
 
 	wsEvent := &data.WebSocketEvent{
@@ -135,11 +162,20 @@ func (wd *websocketDispatcher) PushEvents(events []data.Event) {
 	}
 	wsEventBytes, err := wd.marshaller.Marshal(wsEvent)
 	if err != nil {
-		log.Error("failure marshalling events", "err", err.Error())
-		return
+		return nil, err
 	}
 
-	wd.trySend(wsEventBytes)
+	if uint64(len(wsEventBytes)) > wd.maxPushMessageSize {
+		return nil, fmt.Errorf("%w: dispatcher %s, size %d, max size %d",
+			dispatcher.ErrPushMessageTooLarge, wd.id, len(wsEventBytes), wd.maxPushMessageSize)
+	}
+
+	return wsEventBytes, nil
+}
+
+// SendPushEvents sends a message built by PreparePushEvents
+func (wd *websocketDispatcher) SendPushEvents(message []byte) {
+	wd.trySend(message)
 }
 
 // RevertEvent receives a reverted block event and process it before pushing to socket
@@ -353,7 +389,32 @@ func (wd *websocketDispatcher) trySendSubscribeEvent(eventBytes []byte) {
 		return
 	}
 	subscribeEvent.DispatcherID = wd.id
-	wd.dispatcher.Subscribe(subscribeEvent)
+	err = wd.dispatcher.Subscribe(subscribeEvent)
+	if err != nil {
+		wd.sendSubscriptionError(err)
+	}
+}
+
+// sendSubscriptionError tells the client that its subscribe message was rejected, so it does not
+// wait for events it will never receive
+func (wd *websocketDispatcher) sendSubscriptionError(subscribeErr error) {
+	errorBytes, err := wd.marshaller.Marshal(&data.SubscriptionError{Error: subscribeErr.Error()})
+	if err != nil {
+		log.Error("failure marshalling subscription error", "err", err.Error())
+		return
+	}
+
+	wsEvent := &data.WebSocketEvent{
+		Type: common.SubscriptionError,
+		Data: errorBytes,
+	}
+	wsEventBytes, err := wd.marshaller.Marshal(wsEvent)
+	if err != nil {
+		log.Error("failure marshalling subscription error", "err", err.Error())
+		return
+	}
+
+	wd.trySend(wsEventBytes)
 }
 
 // closeConn closes the underlying connection. Closing an already closed

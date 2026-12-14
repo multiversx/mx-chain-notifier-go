@@ -28,6 +28,21 @@ func (rc *redisClientWrapper) SetEntry(ctx context.Context, key string, value bo
 	return rc.redis.SetNX(ctx, key, value, ttl).Result()
 }
 
+// UpdateEntry will set a key value entry in redis database, overwriting the existing value
+func (rc *redisClientWrapper) UpdateEntry(ctx context.Context, key string, value bool, ttl time.Duration) error {
+	return rc.redis.Set(ctx, key, value, ttl).Err()
+}
+
+// HasEntry will check if a key entry exists in redis database
+func (rc *redisClientWrapper) HasEntry(ctx context.Context, key string) (bool, error) {
+	numKeys, err := rc.redis.Exists(ctx, key).Result()
+	if err != nil {
+		return false, err
+	}
+
+	return numKeys > 0, nil
+}
+
 // DeleteEntry will delete a key entry from redis database
 func (rc *redisClientWrapper) DeleteEntry(ctx context.Context, key string) error {
 	return rc.redis.Del(ctx, key).Err()

@@ -10,3 +10,6 @@ var ErrNilWSUpgrader = errors.New("nil websocket upgrader")
 
 // ErrNilWSConn signals that a nil websocket connection has been provided
 var ErrNilWSConn = errors.New("nil ws connection")
+
+// ErrInvalidClientAddress signals that the client address is not a valid IP address
+var ErrInvalidClientAddress = errors.New("invalid client address")

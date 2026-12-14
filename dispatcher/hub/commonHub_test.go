@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"encoding/json"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,7 +19,7 @@ import (
 func createMockCommonHubArgs() ArgsCommonHub {
 	return ArgsCommonHub{
 		Filter:             filters.NewDefaultFilter(),
-		SubscriptionMapper: dispatcher.NewSubscriptionMapper(),
+		SubscriptionMapper: dispatcher.NewSubscriptionMapper(0),
 	}
 }
 
@@ -364,7 +365,7 @@ func TestCommonHub_PublishDoesNotBlockRegistrationWhenSubscriberIsStuck(t *testi
 
 	stuckDispatcher := &mocks.DispatcherStub{
 		GetIDCalled: func() uuid.UUID { return stuckID },
-		PushEventsCalled: func(events []data.Event) {
+		SendPushEventsCalled: func(_ []byte) {
 			close(stuckReached)
 			<-stuckBlock
 		},
@@ -405,6 +406,45 @@ func TestCommonHub_PublishDoesNotBlockRegistrationWhenSubscriberIsStuck(t *testi
 	require.True(t, hub.CheckDispatcherByID(stuckID, nil))
 }
 
+func TestCommonHub_PublishPushesOncePerDispatcher(t *testing.T) {
+	t.Parallel()
+
+	args := createMockCommonHubArgs()
+	hub, err := NewCommonHub(args)
+	require.Nil(t, err)
+
+	dispatcherID := uuid.New()
+	var pushed [][]data.Event
+	hub.registerDispatcher(&mocks.DispatcherStub{
+		GetIDCalled: func() uuid.UUID {
+			return dispatcherID
+		},
+		SendPushEventsCalled: func(message []byte) {
+			var events []data.Event
+			require.Nil(t, json.Unmarshal(message, &events))
+			pushed = append(pushed, events)
+		},
+	})
+
+	// overlapping subscriptions: both "erd1" entries and the identifier entry match the first event
+	hub.Subscribe(data.SubscribeEvent{
+		DispatcherID: dispatcherID,
+		SubscriptionEntries: []data.SubscriptionEntry{
+			{Address: "erd1"},
+			{Address: "erd1", Identifier: "swap"},
+			{Identifier: "swap"},
+			{Address: "erd3"},
+			{Address: "erd99"},
+		},
+	})
+
+	blockEvents := getEvents()
+	hub.Publish(blockEvents)
+
+	require.Len(t, pushed, 1)
+	require.Equal(t, []data.Event{blockEvents.Events[0], blockEvents.Events[2]}, pushed[0])
+}
+
 func getEvents() data.BlockEvents {
 	return data.BlockEvents{
 		Hash: "374d75573060d840257045add9cd104b70180065f2406808ebabe02a1a3cb5f8",
@@ -429,4 +469,61 @@ func getEvents() data.BlockEvents {
 			},
 		},
 	}
+}
+
+func TestCommonHub_PublishSendsNothingIfOneMessageIsTooLarge(t *testing.T) {
+	t.Parallel()
+
+	args := createMockCommonHubArgs()
+	hub, err := NewCommonHub(args)
+	require.Nil(t, err)
+
+	numSent := 0
+	okID := uuid.New()
+	tooLargeID := uuid.New()
+	hub.registerDispatcher(&mocks.DispatcherStub{
+		GetIDCalled: func() uuid.UUID { return okID },
+		SendPushEventsCalled: func(_ []byte) {
+			numSent++
+		},
+	})
+	hub.registerDispatcher(&mocks.DispatcherStub{
+		GetIDCalled: func() uuid.UUID { return tooLargeID },
+		PreparePushEventsCalled: func(_ []data.Event) ([]byte, error) {
+			return nil, dispatcher.ErrPushMessageTooLarge
+		},
+		SendPushEventsCalled: func(_ []byte) {
+			numSent++
+		},
+	})
+	_ = hub.Subscribe(data.SubscribeEvent{DispatcherID: okID})
+	_ = hub.Subscribe(data.SubscribeEvent{DispatcherID: tooLargeID})
+
+	err = hub.Publish(getEvents())
+	require.ErrorIs(t, err, dispatcher.ErrPushMessageTooLarge)
+	require.Equal(t, 0, numSent)
+}
+
+func TestCommonHub_PublishSendsToAllIfAllMessagesFit(t *testing.T) {
+	t.Parallel()
+
+	args := createMockCommonHubArgs()
+	hub, err := NewCommonHub(args)
+	require.Nil(t, err)
+
+	numSent := 0
+	for i := 0; i < 3; i++ {
+		id := uuid.New()
+		hub.registerDispatcher(&mocks.DispatcherStub{
+			GetIDCalled: func() uuid.UUID { return id },
+			SendPushEventsCalled: func(_ []byte) {
+				numSent++
+			},
+		})
+		_ = hub.Subscribe(data.SubscribeEvent{DispatcherID: id})
+	}
+
+	err = hub.Publish(getEvents())
+	require.Nil(t, err)
+	require.Equal(t, 3, numSent)
 }
