@@ -34,6 +34,8 @@ type ArgsEventsHandler struct {
 	StatusMetricsHandler common.StatusMetricsHandler
 	EventsInterceptor    EventsInterceptor
 	CheckDuplicates      bool
+	// BlockDataPreparer is optional: if it is nil, the block data is not published
+	BlockDataPreparer BlockDataPreparer
 }
 
 type eventsHandler struct {
@@ -42,6 +44,7 @@ type eventsHandler struct {
 	metricsHandler    common.StatusMetricsHandler
 	eventsInterceptor EventsInterceptor
 	checkDuplicates   bool
+	blockDataPreparer BlockDataPreparer
 }
 
 // NewEventsHandler creates a new events handler component
@@ -57,6 +60,7 @@ func NewEventsHandler(args ArgsEventsHandler) (*eventsHandler, error) {
 		metricsHandler:    args.StatusMetricsHandler,
 		eventsInterceptor: args.EventsInterceptor,
 		checkDuplicates:   args.CheckDuplicates,
+		blockDataPreparer: args.BlockDataPreparer,
 	}, nil
 }
 
@@ -106,13 +110,30 @@ func (eh *eventsHandler) handleSaveBlockEventsLegacy(allEvents data.ArgsSaveBloc
 	shardID := eventsData.Header.GetShardID()
 	nonce := eventsData.Header.GetNonce()
 
-	return eh.handleSaveBlockEvents(
-		eventsData,
-		headerTimeStamp,
-		headerTimeStampMs,
-		shardID,
-		nonce,
-	)
+	messages, err := createSaveBlockMessages(eventsData, headerTimeStamp, headerTimeStampMs, shardID, nonce)
+	if err != nil {
+		return err
+	}
+	messages.BlockData = eh.prepareBlockData(&allEvents)[blockHash]
+
+	// check all the messages before publishing any of them, so that a message which cannot be
+	// published (for example, one that is too large) does not leave the block partially published
+	err = eh.publisher.CheckSaveBlockMessages(messages)
+	if err != nil {
+		return err
+	}
+
+	return eh.publishSaveBlockMessages(messages)
+}
+
+// prepareBlockData returns the block data of the executed blocks from the saved block, mapped by the hex encoded
+// block hash, or nil if the block data is not published
+func (eh *eventsHandler) prepareBlockData(allEvents *data.ArgsSaveBlockData) map[string]*data.BlockData {
+	if check.IfNil(eh.blockDataPreparer) {
+		return nil
+	}
+
+	return eh.blockDataPreparer.PrepareBlockData(allEvents)
 }
 
 // processBlockEventsLegacy releases the duplicates marker if the interceptor panics, since nothing was published
@@ -132,28 +153,6 @@ func (eh *eventsHandler) processBlockEventsLegacy(allEvents *data.ArgsSaveBlockD
 	}()
 
 	return eh.eventsInterceptor.ProcessBlockEvents(allEvents)
-}
-
-func (eh *eventsHandler) handleSaveBlockEvents(
-	eventsData *data.InterceptorBlockData,
-	headerTimeStamp uint64,
-	headerTimeStampMs uint64,
-	shardID uint32,
-	nonce uint64,
-) error {
-	messages, err := createSaveBlockMessages(eventsData, headerTimeStamp, headerTimeStampMs, shardID, nonce)
-	if err != nil {
-		return err
-	}
-
-	// check all the messages before publishing any of them, so that a message which cannot be
-	// published (for example, one that is too large) does not leave the block partially published
-	err = eh.publisher.CheckSaveBlockMessages(messages)
-	if err != nil {
-		return err
-	}
-
-	return eh.publishSaveBlockMessages(messages)
 }
 
 // createSaveBlockMessages builds the messages that are published for a saved block
@@ -235,6 +234,11 @@ func (eh *eventsHandler) publishSaveBlockMessages(messages data.SaveBlockMessage
 		return err
 	}
 
+	err = eh.handleBlockData(messages.BlockData)
+	if err != nil {
+		return err
+	}
+
 	log.Info("processed block events",
 		"block hash", messages.Events.Hash,
 		"shard", messages.Events.ShardID,
@@ -273,6 +277,7 @@ func (eh *eventsHandler) handleSaveBlockEventsV3(allEvents data.ArgsSaveBlockDat
 	}
 
 	shardID := allEvents.Header.GetShardID()
+	blocksData := eh.prepareBlockData(&allEvents)
 
 	// build and check the messages of every execution result before publishing the first one, so that a result
 	// which cannot be published (for example, one that is too large) does not leave the delivery partially
@@ -290,6 +295,7 @@ func (eh *eventsHandler) handleSaveBlockEventsV3(allEvents data.ArgsSaveBlockDat
 		if errCreate != nil {
 			return errCreate
 		}
+		messages.BlockData = blocksData[executionResultData.Hash]
 
 		err = eh.publisher.CheckSaveBlockMessages(messages)
 		if err != nil {
@@ -428,6 +434,22 @@ func (eh *eventsHandler) handleStateAccesses(stateAccesses data.BlockStateAccess
 	t := time.Now()
 	err := eh.publisher.BroadcastStateAccesses(stateAccesses)
 	eh.metricsHandler.AddRequest(getRabbitOpID(common.BlockStateAccesses), time.Since(t))
+	return err
+}
+
+// handleBlockData publishes the block data, if it is set
+func (eh *eventsHandler) handleBlockData(blockData *data.BlockData) error {
+	if blockData == nil {
+		return nil
+	}
+
+	log.Debug("received", "event", common.BlockData,
+		"block hash", blockData.BlockHash,
+	)
+
+	t := time.Now()
+	err := eh.publisher.BroadcastBlockData(*blockData)
+	eh.metricsHandler.AddRequest(getRabbitOpID(common.BlockData), time.Since(t))
 	return err
 }
 

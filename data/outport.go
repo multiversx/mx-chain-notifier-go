@@ -90,6 +90,8 @@ type SaveBlockMessages struct {
 	Scrs            BlockScrs
 	EventsWithOrder BlockEventsWithOrder
 	StateAccesses   BlockStateAccesses
+	// BlockData is nil if the block data is not published
+	BlockData *BlockData
 }
 
 // NotifierTransaction defines a wrapper over transaction

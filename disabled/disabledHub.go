@@ -44,6 +44,11 @@ func (h *Hub) PublishStateAccesses(blockTxs data.BlockStateAccesses) error {
 	return nil
 }
 
+// PublishBlockData does nothing
+func (h *Hub) PublishBlockData(_ data.BlockData) error {
+	return nil
+}
+
 // CheckSaveBlockMessages does nothing
 func (h *Hub) CheckSaveBlockMessages(_ data.SaveBlockMessages) error {
 	return nil

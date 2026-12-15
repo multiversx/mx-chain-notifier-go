@@ -17,6 +17,7 @@ type MainConfig struct {
 	WSSubscribers      WSSubscribersConfig
 	Redis              RedisConfig
 	RabbitMQ           RabbitMQConfig
+	BlockData          BlockDataConfig
 }
 
 // GeneralConfig maps the general config section
@@ -93,6 +94,15 @@ type RabbitMQConfig struct {
 	BlockScrsExchange       RabbitMQExchangeConfig
 	BlockEventsExchange     RabbitMQExchangeConfig
 	StateAccessesExchange   RabbitMQExchangeConfig
+	BlockDataExchange       RabbitMQExchangeConfig
+}
+
+// BlockDataConfig holds the configuration for the block data (the data of a block prepared with PrepareBlock from
+// the elasticsearch indexer), which is published only to rabbitMQ
+type BlockDataConfig struct {
+	Enabled                             bool
+	Denomination                        int
+	RelayedTransactionsV1V2DisableEpoch uint32
 }
 
 // RabbitMQExchangeConfig holds the configuration for a rabbitMQ exchange

@@ -51,6 +51,7 @@ type ArgsSaveBlockData struct {
 	StateAccesses          map[string]*stateChange.StateAccesses
 	StateAccessesForBlock  map[string]*outport.StateAccessesForBlock
 	Results                map[string]*outport.ExecutionResultData
+	IntraShardMiniBlocks   []*block.MiniBlock
 }
 
 // OutportBlockDataOld holds the block data that will be received on push events

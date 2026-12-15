@@ -505,3 +505,86 @@ func TestCheckSaveBlockMessages(t *testing.T) {
 		require.Equal(t, expectedErr, err)
 	})
 }
+
+func TestBlockDataExchange(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no block data exchange, should not declare it and publish should fail", func(t *testing.T) {
+		t.Parallel()
+
+		args := createMockArgsRabbitMqPublisher()
+		declared := make([]string, 0)
+		args.Client = &mocks.RabbitClientStub{
+			ExchangeDeclareCalled: func(name, kind string) error {
+				declared = append(declared, name)
+				return nil
+			},
+			PublishCalled: func(exchange, key string, mandatory, immediate bool, msg amqp.Publishing) error {
+				require.Fail(t, "should have not been called")
+				return nil
+			},
+		}
+
+		publisher, err := rabbitmq.NewRabbitMqPublisher(args)
+		require.Nil(t, err)
+		require.Len(t, declared, 7)
+
+		err = publisher.PublishBlockData(data.BlockData{})
+		require.True(t, errors.Is(err, rabbitmq.ErrInvalidRabbitMqExchangeName))
+	})
+
+	t.Run("block data exchange without type should fail", func(t *testing.T) {
+		t.Parallel()
+
+		args := createMockArgsRabbitMqPublisher()
+		args.Config.BlockDataExchange.Name = "blockData"
+
+		publisher, err := rabbitmq.NewRabbitMqPublisher(args)
+		require.True(t, check.IfNil(publisher))
+		require.True(t, errors.Is(err, rabbitmq.ErrInvalidRabbitMqExchangeType))
+	})
+
+	t.Run("should declare the exchange and publish to it", func(t *testing.T) {
+		t.Parallel()
+
+		args := createMockArgsRabbitMqPublisher()
+		args.Config.BlockDataExchange = config.RabbitMQExchangeConfig{Name: "blockData", Type: "fanout"}
+		declared := make([]string, 0)
+		publishedExchange := ""
+		args.Client = &mocks.RabbitClientStub{
+			ExchangeDeclareCalled: func(name, kind string) error {
+				declared = append(declared, name)
+				return nil
+			},
+			PublishCalled: func(exchange, key string, mandatory, immediate bool, msg amqp.Publishing) error {
+				publishedExchange = exchange
+				return nil
+			},
+		}
+
+		publisher, err := rabbitmq.NewRabbitMqPublisher(args)
+		require.Nil(t, err)
+		require.Contains(t, declared, "blockData")
+
+		err = publisher.PublishBlockData(data.BlockData{BlockHash: "hash"})
+		require.Nil(t, err)
+		require.Equal(t, "blockData", publishedExchange)
+	})
+
+	t.Run("block data over max size should fail the check", func(t *testing.T) {
+		t.Parallel()
+
+		args := createMockArgsRabbitMqPublisher()
+		args.Config.MaxMessageSizeInBytes = 200
+		args.Config.BlockDataExchange = config.RabbitMQExchangeConfig{Name: "blockData", Type: "fanout"}
+
+		publisher, err := rabbitmq.NewRabbitMqPublisher(args)
+		require.Nil(t, err)
+
+		err = publisher.CheckSaveBlockMessages(data.SaveBlockMessages{
+			BlockData: &data.BlockData{BlockHash: strings.Repeat("a", 300)},
+		})
+		require.True(t, errors.Is(err, common.ErrPayloadTooLarge))
+		require.Contains(t, err.Error(), "blockData")
+	})
+}

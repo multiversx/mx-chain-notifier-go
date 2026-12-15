@@ -1415,3 +1415,178 @@ func TestHandleSaveBlockEventsV3_BatchBeingProcessedShouldReturnError(t *testing
 	require.True(t, errors.Is(err, process.ErrEventInProgress))
 	require.True(t, locker.HasKey(batchLockKey))
 }
+
+func TestHandleSaveBlockEvents_BlockData(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no block data preparer, should not publish block data", func(t *testing.T) {
+		t.Parallel()
+
+		args := createMockEventsHandlerArgs()
+		args.EventsInterceptor = &mocks.EventsInterceptorStub{
+			ProcessBlockEventsCalled: func(eventsData *data.ArgsSaveBlockData) (*data.InterceptorBlockData, error) {
+				return &data.InterceptorBlockData{Hash: "hash", Header: eventsData.Header}, nil
+			},
+		}
+		args.Publisher = &mocks.PublisherStub{
+			CheckSaveBlockMessagesCalled: func(messages data.SaveBlockMessages) error {
+				assert.Nil(t, messages.BlockData)
+				return nil
+			},
+			BroadcastBlockDataCalled: func(blockData data.BlockData) error {
+				assert.Fail(t, "should have not been called")
+				return nil
+			},
+		}
+
+		eventsHandler, err := process.NewEventsHandler(args)
+		require.Nil(t, err)
+
+		err = eventsHandler.HandleSaveBlockEvents(data.ArgsSaveBlockData{
+			HeaderHash: []byte("hash"),
+			Header:     &block.Header{},
+		})
+		require.Nil(t, err)
+	})
+
+	t.Run("before header v3, should check and publish the block data of the header, after the other messages", func(t *testing.T) {
+		t.Parallel()
+
+		headerHash := []byte("hash")
+		expectedBlockData := &data.BlockData{BlockHash: hex.EncodeToString(headerHash)}
+
+		args := createMockEventsHandlerArgs()
+		args.EventsInterceptor = &mocks.EventsInterceptorStub{
+			ProcessBlockEventsCalled: func(eventsData *data.ArgsSaveBlockData) (*data.InterceptorBlockData, error) {
+				return &data.InterceptorBlockData{Hash: hex.EncodeToString(headerHash), Header: eventsData.Header}, nil
+			},
+		}
+		args.BlockDataPreparer = &mocks.BlockDataPreparerStub{
+			PrepareBlockDataCalled: func(saveBlockData *data.ArgsSaveBlockData) map[string]*data.BlockData {
+				assert.Equal(t, headerHash, saveBlockData.HeaderHash)
+				return map[string]*data.BlockData{expectedBlockData.BlockHash: expectedBlockData}
+			},
+		}
+
+		published := make([]string, 0)
+		args.Publisher = &mocks.PublisherStub{
+			CheckSaveBlockMessagesCalled: func(messages data.SaveBlockMessages) error {
+				assert.Equal(t, expectedBlockData, messages.BlockData)
+				published = append(published, "check")
+				return nil
+			},
+			BroadcastStateAccessesCalled: func(event data.BlockStateAccesses) {
+				published = append(published, common.BlockStateAccesses)
+			},
+			BroadcastBlockDataCalled: func(blockData data.BlockData) error {
+				assert.Equal(t, *expectedBlockData, blockData)
+				published = append(published, common.BlockData)
+				return nil
+			},
+		}
+
+		eventsHandler, err := process.NewEventsHandler(args)
+		require.Nil(t, err)
+
+		err = eventsHandler.HandleSaveBlockEvents(data.ArgsSaveBlockData{
+			HeaderHash: headerHash,
+			Header:     &block.Header{},
+		})
+		require.Nil(t, err)
+		assert.Equal(t, []string{"check", common.BlockStateAccesses, common.BlockData}, published)
+	})
+
+	t.Run("header v3, should publish the block data of every execution result", func(t *testing.T) {
+		t.Parallel()
+
+		blocksData := map[string]*data.BlockData{
+			"result1": {BlockHash: "result1"},
+			"result2": {BlockHash: "result2"},
+		}
+
+		args := createMockEventsHandlerArgs()
+		args.EventsInterceptor = &mocks.EventsInterceptorStub{
+			ProcessBlockEventsV3Called: func(eventsData *data.ArgsSaveBlockData) ([]*data.InterceptorBlockData, error) {
+				return []*data.InterceptorBlockData{
+					{Hash: "result1", Header: eventsData.Header},
+					{Hash: "result2", Header: eventsData.Header},
+				}, nil
+			},
+		}
+		args.BlockDataPreparer = &mocks.BlockDataPreparerStub{
+			PrepareBlockDataCalled: func(saveBlockData *data.ArgsSaveBlockData) map[string]*data.BlockData {
+				return blocksData
+			},
+		}
+
+		checked := make([]string, 0)
+		published := make([]string, 0)
+		args.Publisher = &mocks.PublisherStub{
+			CheckSaveBlockMessagesCalled: func(messages data.SaveBlockMessages) error {
+				require.NotNil(t, messages.BlockData)
+				assert.Equal(t, messages.Events.Hash, messages.BlockData.BlockHash)
+				checked = append(checked, messages.BlockData.BlockHash)
+				return nil
+			},
+			BroadcastBlockDataCalled: func(blockData data.BlockData) error {
+				published = append(published, blockData.BlockHash)
+				return nil
+			},
+		}
+
+		eventsHandler, err := process.NewEventsHandler(args)
+		require.Nil(t, err)
+
+		err = eventsHandler.HandleSaveBlockEvents(data.ArgsSaveBlockData{
+			HeaderHash: []byte("proposed"),
+			Header:     &block.HeaderV3{},
+		})
+		require.Nil(t, err)
+		assert.Equal(t, []string{"result1", "result2"}, checked)
+		assert.Equal(t, []string{"result1", "result2"}, published)
+	})
+
+	t.Run("block data publish failure should return error and not set the processed marker", func(t *testing.T) {
+		t.Parallel()
+
+		expectedErr := errors.New("block data publish error")
+		markerWasSet := false
+
+		args := createMockEventsHandlerArgs()
+		args.CheckDuplicates = true
+		args.Locker = &mocks.LockerStub{
+			TryLockCalled: func(ctx context.Context, key string) (bool, error) {
+				return true, nil
+			},
+			MarkEventProcessedCalled: func(ctx context.Context, key string) error {
+				markerWasSet = true
+				return nil
+			},
+		}
+		args.EventsInterceptor = &mocks.EventsInterceptorStub{
+			ProcessBlockEventsCalled: func(eventsData *data.ArgsSaveBlockData) (*data.InterceptorBlockData, error) {
+				return &data.InterceptorBlockData{Hash: "68617368", Header: eventsData.Header}, nil
+			},
+		}
+		args.BlockDataPreparer = &mocks.BlockDataPreparerStub{
+			PrepareBlockDataCalled: func(saveBlockData *data.ArgsSaveBlockData) map[string]*data.BlockData {
+				return map[string]*data.BlockData{"68617368": {BlockHash: "68617368"}}
+			},
+		}
+		args.Publisher = &mocks.PublisherStub{
+			BroadcastBlockDataCalled: func(blockData data.BlockData) error {
+				return expectedErr
+			},
+		}
+
+		eventsHandler, err := process.NewEventsHandler(args)
+		require.Nil(t, err)
+
+		err = eventsHandler.HandleSaveBlockEvents(data.ArgsSaveBlockData{
+			HeaderHash: []byte("hash"),
+			Header:     &block.Header{},
+		})
+		require.Equal(t, expectedErr, err)
+		assert.False(t, markerWasSet)
+	})
+}

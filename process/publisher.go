@@ -147,6 +147,13 @@ func (p *publisher) BroadcastStateAccesses(events data.BlockStateAccesses) error
 	})
 }
 
+// BroadcastBlockData will handle the block data pushed by producers
+func (p *publisher) BroadcastBlockData(blockData data.BlockData) error {
+	return p.broadcast(func() error {
+		return p.handler.PublishBlockData(blockData)
+	})
+}
+
 // CheckSaveBlockMessages checks that all the messages of a saved block can be published, so that
 // a block is not published partially. It does not go through the publishing goroutine, since it
 // does not publish anything.

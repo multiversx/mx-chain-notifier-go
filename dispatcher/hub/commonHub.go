@@ -239,6 +239,11 @@ func (ch *commonHub) PublishStateAccesses(stateAccesses data.BlockStateAccesses)
 	return nil
 }
 
+// PublishBlockData does nothing, the block data is published only to rabbitMQ
+func (ch *commonHub) PublishBlockData(_ data.BlockData) error {
+	return nil
+}
+
 // CheckSaveBlockMessages builds the events message of every subscribed dispatcher, without sending any, and
 // returns an error if one of them cannot be built, for example because it is too large. It lets the caller check
 // every execution result of a delivery before publishing the first one, so that during a stall the results before

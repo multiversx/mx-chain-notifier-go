@@ -10,6 +10,7 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/multiversx/mx-chain-communication-go v1.4.0
 	github.com/multiversx/mx-chain-core-go v1.5.1
+	github.com/multiversx/mx-chain-es-indexer-go v1.10.8-0.20261210095033-380c38a189e1
 	github.com/multiversx/mx-chain-logger-go v1.2.0
 	github.com/pelletier/go-toml v1.9.5
 	github.com/prometheus/client_model v0.6.2
@@ -50,6 +51,7 @@ require (
 	github.com/modern-go/reflect2 v1.0.2 // indirect
 	github.com/mr-tron/base58 v1.3.0 // indirect
 	github.com/multiversx/mx-chain-crypto-go v1.3.2 // indirect
+	github.com/multiversx/mx-chain-vm-common-go v1.7.1 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/pelletier/go-toml/v2 v2.2.4 // indirect
 	github.com/pmezard/go-difflib v1.0.0 // indirect

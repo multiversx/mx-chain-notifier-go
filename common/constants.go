@@ -38,6 +38,10 @@ const (
 	// BlockStateAccesses defines the subscription event type for block state accesses
 	BlockStateAccesses string = "block_state_accesses"
 
+	// BlockData defines the event type for the block data (operations and events prepared as the indexer does),
+	// which is published only to rabbitMQ
+	BlockData string = "block_data"
+
 	// SubscriptionError defines the type of the message sent to a WebSocket client whose subscribe message was rejected
 	SubscriptionError string = "subscription_error"
 )

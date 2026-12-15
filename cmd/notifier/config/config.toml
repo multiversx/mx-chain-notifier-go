@@ -169,3 +169,23 @@
     [RabbitMQ.StateAccessesExchange]
         Name = "state_accesses"
         Type = "fanout"
+
+    # The exchange which holds the block data: one message for every executed block, with the data the elasticsearch
+    # indexer prepares for it (PreparedBlockUnit: header data, transactions, smart contract results, receipts, logs,
+    # events, tokens, operations and altered accounts). Used only if BlockData is enabled
+    [RabbitMQ.BlockDataExchange]
+        Name = "block_data"
+        Type = "fanout"
+
+[BlockData]
+    # Enabled will publish the block data to the RabbitMQ.BlockDataExchange. It is used only with the rabbitmq
+    # publisher type. The block data is published after the other messages of the block, in the same request
+    Enabled = false
+
+    # Denomination is the number of decimals of the native token, used to compute the values as floats
+    Denomination = 18
+
+    # RelayedTransactionsV1V2DisableEpoch is the epoch when relayed transactions v1 and v2 were disabled on the
+    # network, it should match the elasticsearch indexer enableEpochs.toml value for the same network. It matters
+    # only for blocks from epochs before it, the relayed v1 and v2 fields are not set for the later blocks
+    RelayedTransactionsV1V2DisableEpoch = 0
