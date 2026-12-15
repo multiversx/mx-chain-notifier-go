@@ -58,7 +58,8 @@ func (h *Hub) UnregisterEvent(_ dispatcher.EventDispatcher) {
 }
 
 // Subscribe does nothing
-func (h *Hub) Subscribe(_ data.SubscribeEvent) {
+func (h *Hub) Subscribe(_ data.SubscribeEvent) error {
+	return nil
 }
 
 // Close returns nil

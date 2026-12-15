@@ -21,7 +21,7 @@ type HubHandler interface {
 	Run()
 	RegisterEvent(event dispatcher.EventDispatcher)
 	UnregisterEvent(event dispatcher.EventDispatcher)
-	Subscribe(event data.SubscribeEvent)
+	Subscribe(event data.SubscribeEvent) error
 	Close() error
 	IsInterfaceNil() bool
 }

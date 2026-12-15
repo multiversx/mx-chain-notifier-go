@@ -19,27 +19,40 @@ const (
 )
 
 // CreateWSHandler creates websocket handler component based on api type
-func CreateWSHandler(apiType string, wsDispatcher dispatcher.Dispatcher, marshaller marshal.Marshalizer) (dispatcher.WSHandler, error) {
+func CreateWSHandler(
+	apiType string,
+	wsDispatcher dispatcher.Dispatcher,
+	marshaller marshal.Marshalizer,
+	wsSubscribersConfig config.WSSubscribersConfig,
+) (dispatcher.WSHandler, error) {
 	switch apiType {
 	case common.MessageQueuePublisherType:
 		return &disabled.WSHandler{}, nil
 	case common.WSPublisherType:
-		return createWSHandler(wsDispatcher, marshaller)
+		return createWSHandler(wsDispatcher, marshaller, wsSubscribersConfig)
 	default:
 		return nil, common.ErrInvalidAPIType
 	}
 }
 
-func createWSHandler(wsDispatcher dispatcher.Dispatcher, marshaller marshal.Marshalizer) (dispatcher.WSHandler, error) {
+func createWSHandler(
+	wsDispatcher dispatcher.Dispatcher,
+	marshaller marshal.Marshalizer,
+	wsSubscribersConfig config.WSSubscribersConfig,
+) (dispatcher.WSHandler, error) {
 	upgrader, err := ws.NewWSUpgraderWrapper(readBufferSize, writeBufferSize)
 	if err != nil {
 		return nil, err
 	}
 
 	args := ws.ArgsWebSocketProcessor{
-		Dispatcher: wsDispatcher,
-		Upgrader:   upgrader,
-		Marshaller: marshaller,
+		Dispatcher:               wsDispatcher,
+		Upgrader:                 upgrader,
+		Marshaller:               marshaller,
+		MaxConnections:           wsSubscribersConfig.MaxConnections,
+		MaxConnectionsPerAddress: wsSubscribersConfig.MaxConnectionsPerAddress,
+		ClientAddressHeader:      wsSubscribersConfig.ClientAddressHeader,
+		MaxPushMessageSize:       wsSubscribersConfig.MaxPushMessageSizeInBytes,
 	}
 	return ws.NewWebSocketProcessor(args)
 }
