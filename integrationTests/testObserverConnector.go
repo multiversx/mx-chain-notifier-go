@@ -44,7 +44,7 @@ func newTestWSServer(facade shared.FacadeHandler, marshaller marshal.Marshalizer
 		WithAcknowledge:         true,
 		Mode:                    "server",
 		RetryDurationInSec:      1,
-		BlockingAckOnError:      false,
+		BlockingAckOnError:      true,
 		AcknowledgeTimeoutInSec: 1,
 		DataMarshallerType:      "json",
 	}

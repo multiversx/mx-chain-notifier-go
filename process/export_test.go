@@ -9,9 +9,9 @@ import (
 	"github.com/multiversx/mx-chain-notifier-go/data"
 )
 
-// TryCheckProcessedWithRetry exports internal method for testing
-func (eh *eventsHandler) TryCheckProcessedWithRetry(prefix, blockHash string) bool {
-	return eh.tryCheckProcessedWithRetry(prefix, blockHash)
+// WasEventProcessedWithRetry exports internal method for testing
+func (eh *eventsHandler) WasEventProcessedWithRetry(id, key string) bool {
+	return eh.wasEventProcessedWithRetry(id, key)
 }
 
 // HandlePushEvents -
@@ -34,9 +34,9 @@ func (eh *eventsHandler) HandleBlockEventsWithOrder(blockTxs data.BlockEventsWit
 	eh.handleBlockEventsWithOrder(blockTxs)
 }
 
-// ShouldProcessSaveBlockEvents -
-func (eh *eventsHandler) ShouldProcessSaveBlockEvents(blockHash string) bool {
-	return eh.shouldProcessSaveBlockEvents(blockHash)
+// ProcessEventOnce -
+func (eh *eventsHandler) ProcessEventOnce(id, blockHash string, process func() error) error {
+	return eh.processEventOnce(id, blockHash, process)
 }
 
 // GetLogEventsFromTransactionsPool exports internal method for testing

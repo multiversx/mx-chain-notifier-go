@@ -4,19 +4,29 @@ import "context"
 
 // LockerStub implements LockService interface
 type LockerStub struct {
-	IsEventProcessedCalled func(ctx context.Context, blockHash string) (bool, error)
-	TryLockCalled          func(ctx context.Context, key string) (bool, error)
-	UnlockCalled           func(ctx context.Context, key string) error
-	HasConnectionCalled    func(ctx context.Context) bool
+	WasEventProcessedCalled  func(ctx context.Context, key string) (bool, error)
+	MarkEventProcessedCalled func(ctx context.Context, key string) error
+	TryLockCalled            func(ctx context.Context, key string) (bool, error)
+	UnlockCalled             func(ctx context.Context, key string) error
+	HasConnectionCalled      func(ctx context.Context) bool
 }
 
-// IsEventProcessed -
-func (ls *LockerStub) IsEventProcessed(ctx context.Context, blockHash string) (bool, error) {
-	if ls.IsEventProcessedCalled != nil {
-		return ls.IsEventProcessedCalled(ctx, blockHash)
+// WasEventProcessed -
+func (ls *LockerStub) WasEventProcessed(ctx context.Context, key string) (bool, error) {
+	if ls.WasEventProcessedCalled != nil {
+		return ls.WasEventProcessedCalled(ctx, key)
 	}
 
 	return false, nil
+}
+
+// MarkEventProcessed -
+func (ls *LockerStub) MarkEventProcessed(ctx context.Context, key string) error {
+	if ls.MarkEventProcessedCalled != nil {
+		return ls.MarkEventProcessedCalled(ctx, key)
+	}
+
+	return nil
 }
 
 // TryLock -

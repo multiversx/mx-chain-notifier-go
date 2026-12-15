@@ -9,8 +9,8 @@ import (
 // This will handle push events from observer node.
 type EventsHandler interface {
 	HandleSaveBlockEvents(allEvents data.ArgsSaveBlockData) error
-	HandleRevertEvents(revertBlock data.RevertBlock)
-	HandleFinalizedEvents(finalizedBlock data.FinalizedBlock)
+	HandleRevertEvents(revertBlock data.RevertBlock) error
+	HandleFinalizedEvents(finalizedBlock data.FinalizedBlock) error
 	IsInterfaceNil() bool
 }
 
@@ -21,7 +21,7 @@ type HubHandler interface {
 	Run()
 	RegisterEvent(event dispatcher.EventDispatcher)
 	UnregisterEvent(event dispatcher.EventDispatcher)
-	Subscribe(event data.SubscribeEvent)
+	Subscribe(event data.SubscribeEvent) error
 	Close() error
 	IsInterfaceNil() bool
 }

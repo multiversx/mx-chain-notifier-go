@@ -54,53 +54,71 @@ func TestNewRedlockWrapper(t *testing.T) {
 	})
 }
 
-func TestRedlockWrapper_IsBlockProcessed(t *testing.T) {
+func TestRedlockWrapper_ProcessedMarker(t *testing.T) {
 	t.Parallel()
 
-	t.Run("set should work", func(t *testing.T) {
+	t.Run("marker is checked with HasEntry and set with UpdateEntry", func(t *testing.T) {
 		t.Parallel()
 
 		args := createMockRedlockWrapperArgs()
-		args.Client = &mocks.RedisClientStub{
-			SetEntryCalled: func(key string, value bool, ttl time.Duration) (bool, error) {
-				return true, nil
-			},
-		}
+		args.Client = mocks.NewRedisClientMock()
 
 		redlock, err := redis.NewRedlockWrapper(args)
 		require.Nil(t, err)
 
-		ok, err := redlock.IsEventProcessed(context.Background(), "randStr")
+		processed, err := redlock.WasEventProcessed(context.Background(), "key")
 		require.Nil(t, err)
-		require.True(t, ok)
+		require.False(t, processed)
+
+		err = redlock.MarkEventProcessed(context.Background(), "key")
+		require.Nil(t, err)
+
+		processed, err = redlock.WasEventProcessed(context.Background(), "key")
+		require.Nil(t, err)
+		require.True(t, processed)
 	})
 
-	t.Run("should work for new key, but fail for existing key", func(t *testing.T) {
+	t.Run("marker is set with the configured ttl", func(t *testing.T) {
 		t.Parallel()
 
-		existingKey := "exists"
-
+		var setTTL time.Duration
 		args := createMockRedlockWrapperArgs()
 		args.Client = &mocks.RedisClientStub{
-			SetEntryCalled: func(key string, value bool, ttl time.Duration) (bool, error) {
-				if key == existingKey {
-					return false, nil
-				}
-
-				return true, nil
+			UpdateEntryCalled: func(key string, value bool, ttl time.Duration) error {
+				setTTL = ttl
+				return nil
 			},
 		}
 
 		redlock, err := redis.NewRedlockWrapper(args)
 		require.Nil(t, err)
 
-		ok, err := redlock.IsEventProcessed(context.Background(), "randStr")
+		err = redlock.MarkEventProcessed(context.Background(), "key")
 		require.Nil(t, err)
-		require.True(t, ok)
+		require.Equal(t, 30*time.Minute, setTTL)
+	})
 
-		ok, err = redlock.IsEventProcessed(context.Background(), existingKey)
+	t.Run("errors are returned", func(t *testing.T) {
+		t.Parallel()
+
+		expectedErr := errors.New("expected error")
+		args := createMockRedlockWrapperArgs()
+		args.Client = &mocks.RedisClientStub{
+			HasEntryCalled: func(key string) (bool, error) {
+				return false, expectedErr
+			},
+			UpdateEntryCalled: func(key string, value bool, ttl time.Duration) error {
+				return expectedErr
+			},
+		}
+
+		redlock, err := redis.NewRedlockWrapper(args)
 		require.Nil(t, err)
-		require.False(t, ok)
+
+		_, err = redlock.WasEventProcessed(context.Background(), "key")
+		require.Equal(t, expectedErr, err)
+		err = redlock.MarkEventProcessed(context.Background(), "key")
+		require.Equal(t, expectedErr, err)
 	})
 }
 

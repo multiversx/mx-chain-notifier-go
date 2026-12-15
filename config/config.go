@@ -14,6 +14,7 @@ type MainConfig struct {
 	General            GeneralConfig
 	WebSocketConnector WebSocketConfig
 	ConnectorApi       ConnectorApiConfig
+	WSSubscribers      WSSubscribersConfig
 	Redis              RedisConfig
 	RabbitMQ           RabbitMQConfig
 }
@@ -46,6 +47,15 @@ type ConnectorApiConfig struct {
 	Password string
 }
 
+// WSSubscribersConfig holds the limits for clients that subscribe to events over WebSocket (the /hub/ws route)
+type WSSubscribersConfig struct {
+	MaxConnections                uint32
+	MaxConnectionsPerAddress      uint32
+	ClientAddressHeader           string
+	MaxSubscriptionsPerConnection uint32
+	MaxPushMessageSizeInBytes     uint64
+}
+
 // APIRoutesConfig holds the configuration related to Rest API routes
 type APIRoutesConfig struct {
 	APIPackages map[string]APIPackageConfig
@@ -75,6 +85,7 @@ type RedisConfig struct {
 // RabbitMQConfig maps the rabbitMQ configuration
 type RabbitMQConfig struct {
 	Url                     string
+	MaxMessageSizeInBytes   uint64
 	EventsExchange          RabbitMQExchangeConfig
 	RevertEventsExchange    RabbitMQExchangeConfig
 	FinalizedEventsExchange RabbitMQExchangeConfig
