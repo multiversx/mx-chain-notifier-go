@@ -35,13 +35,19 @@ func NewRedlockWrapper(args ArgsRedlockWrapper) (*redlockWrapper, error) {
 	}, nil
 }
 
-// IsEventProcessed returns wether the item is already locked
-func (r *redlockWrapper) IsEventProcessed(ctx context.Context, blockHash string) (bool, error) {
-	return r.client.SetEntry(ctx, blockHash, true, r.ttl)
+// WasEventProcessed returns true if the event has a processed marker
+func (r *redlockWrapper) WasEventProcessed(ctx context.Context, key string) (bool, error) {
+	return r.client.HasEntry(ctx, key)
+}
+
+// MarkEventProcessed sets the processed marker of the event. It is meant to be set once the event
+// has been published, and it is not removed: it only expires.
+func (r *redlockWrapper) MarkEventProcessed(ctx context.Context, key string) error {
+	return r.client.UpdateEntry(ctx, key, true, r.ttl)
 }
 
 // TryLock attempts to acquire a mutual-exclusion lock for the given key,
-// returning true if it was acquired. Unlike IsEventProcessed, a lock
+// returning true if it was acquired. Unlike the processed marker, a lock
 // acquired here is meant to be released with Unlock once the caller is done;
 // the TTL only bounds how long the lock can be held if the caller crashes
 // before releasing it.
