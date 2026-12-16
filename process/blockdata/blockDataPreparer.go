@@ -5,7 +5,6 @@ import (
 
 	"github.com/multiversx/mx-chain-core-go/core"
 	"github.com/multiversx/mx-chain-core-go/core/check"
-	"github.com/multiversx/mx-chain-core-go/data/block"
 	"github.com/multiversx/mx-chain-core-go/data/outport"
 	"github.com/multiversx/mx-chain-core-go/hashing"
 	"github.com/multiversx/mx-chain-core-go/marshal"
@@ -17,7 +16,6 @@ import (
 	"github.com/multiversx/mx-chain-es-indexer-go/process/processors/logsevents"
 	"github.com/multiversx/mx-chain-es-indexer-go/process/processors/operations"
 	"github.com/multiversx/mx-chain-es-indexer-go/process/processors/transactions"
-	"github.com/multiversx/mx-chain-notifier-go/common"
 	"github.com/multiversx/mx-chain-notifier-go/data"
 )
 
@@ -52,19 +50,9 @@ type blockDataPreparer struct {
 	indexerPreparer indexerBlockPreparer
 }
 
-// NewBlockDataPreparer creates a component that prepares the data of a block with PrepareBlock from the
-// elasticsearch indexer
+// NewBlockDataPreparer creates a component that prepares the data of a block with the elasticsearch indexer
+// data processor. The indexer processors check the provided arguments.
 func NewBlockDataPreparer(args ArgsBlockDataPreparer) (*blockDataPreparer, error) {
-	if check.IfNil(args.PubKeyConverter) {
-		return nil, ErrNilPubKeyConverter
-	}
-	if check.IfNil(args.Hasher) {
-		return nil, ErrNilHasher
-	}
-	if check.IfNil(args.Marshaller) {
-		return nil, common.ErrNilMarshaller
-	}
-
 	balanceConverter, err := converters.NewBalanceConverter(args.Denomination)
 	if err != nil {
 		return nil, err
@@ -115,9 +103,17 @@ func NewBlockDataPreparer(args ArgsBlockDataPreparer) (*blockDataPreparer, error
 
 // PrepareBlockData prepares the data of every executed block from the provided saved block, mapped by the hex
 // encoded block hash. The block of a header v3 is not executed yet: its data is prepared when it is received as
-// an execution result of another header.
+// an execution result of another header. Nothing is prepared for the payloads of the old format, which do not
+// hold the block as received from the node.
 func (bdp *blockDataPreparer) PrepareBlockData(args *data.ArgsSaveBlockData) map[string]*data.BlockData {
-	preparedBlock := bdp.indexerPreparer.PrepareBlock(createOutportBlock(args))
+	if args.OutportBlock == nil {
+		return nil
+	}
+
+	preparedBlock := bdp.indexerPreparer.PrepareBlock(&outport.OutportBlockWithHeader{
+		OutportBlock: args.OutportBlock,
+		Header:       args.Header,
+	})
 
 	blocksData := make(map[string]*data.BlockData, len(preparedBlock.Units))
 	for _, unit := range preparedBlock.Units {
@@ -132,52 +128,7 @@ func (bdp *blockDataPreparer) PrepareBlockData(args *data.ArgsSaveBlockData) map
 	return blocksData
 }
 
-// createOutportBlock creates the block received by the indexer from the saved block. The indexer expects a body
-// and a transactions pool for the header and for every execution result, so the missing ones are set as empty
-func createOutportBlock(args *data.ArgsSaveBlockData) *outport.OutportBlockWithHeader {
-	body, _ := args.Body.(*block.Body)
-	if body == nil {
-		body = &block.Body{}
-	}
-	pool := args.TransactionsPool
-	if pool == nil {
-		pool = &outport.TransactionPool{}
-	}
-
-	results := make(map[string]*outport.ExecutionResultData, len(args.Results))
-	for hash, result := range args.Results {
-		if result == nil {
-			continue
-		}
-
-		resultCopy := *result
-		if resultCopy.Body == nil {
-			resultCopy.Body = &block.Body{}
-		}
-		if resultCopy.TransactionPool == nil {
-			resultCopy.TransactionPool = &outport.TransactionPool{}
-		}
-		results[hash] = &resultCopy
-	}
-
-	return &outport.OutportBlockWithHeader{
-		OutportBlock: &outport.OutportBlock{
-			ShardID: args.Header.GetShardID(),
-			BlockData: &outport.BlockData{
-				ShardID:              args.Header.GetShardID(),
-				HeaderHash:           args.HeaderHash,
-				Body:                 body,
-				IntraShardMiniBlocks: args.IntraShardMiniBlocks,
-				TimestampMs:          args.HeaderTimeStampMs,
-				Results:              results,
-			},
-			TransactionPool: pool,
-			AlteredAccounts: args.AlteredAccounts,
-			NumberOfShards:  args.NumberOfShards,
-		},
-		Header: args.Header,
-	}
-}
+// the functions below add, to the indexer structures, the data that would be lost when they are marshalled
 
 func convertUnit(unit *indexerData.PreparedBlockUnit) *data.BlockData {
 	return &data.BlockData{
@@ -185,8 +136,8 @@ func convertUnit(unit *indexerData.PreparedBlockUnit) *data.BlockData {
 		BlockHash:         hex.EncodeToString(unit.BlockHash),
 		Results:           convertResults(unit.Results),
 		Logs:              convertLogs(unit.Logs),
-		OperationsTxs:     convertTransactions(unit.OperationsTxs),
-		OperationsSCRs:    convertScResults(unit.OperationsSCRs),
+		OperationsTxs:     convertAll(unit.OperationsTxs, convertTransaction),
+		OperationsSCRs:    convertAll(unit.OperationsSCRs, convertScResult),
 	}
 }
 
@@ -195,46 +146,14 @@ func convertResults(results *indexerData.PreparedResults) *data.BlockDataResults
 		results = &indexerData.PreparedResults{}
 	}
 
-	receipts := make([]*data.BlockDataReceipt, 0, len(results.Receipts))
-	for _, receipt := range results.Receipts {
-		receipts = append(receipts, &data.BlockDataReceipt{Receipt: receipt, Hash: receipt.Hash})
-	}
-
 	return &data.BlockDataResults{
 		PreparedResults: results,
-		Transactions:    convertTransactions(results.Transactions),
-		ScResults:       convertScResults(results.ScResults),
-		Receipts:        receipts,
+		Transactions:    convertAll(results.Transactions, convertTransaction),
+		ScResults:       convertAll(results.ScResults, convertScResult),
+		Receipts: convertAll(results.Receipts, func(receipt *indexerData.Receipt) *data.BlockDataReceipt {
+			return &data.BlockDataReceipt{Receipt: receipt, Hash: receipt.Hash}
+		}),
 	}
-}
-
-func convertTransactions(txs []*indexerData.Transaction) []*data.BlockDataTransaction {
-	converted := make([]*data.BlockDataTransaction, 0, len(txs))
-	for _, tx := range txs {
-		converted = append(converted, &data.BlockDataTransaction{
-			Transaction:    tx,
-			Hash:           tx.Hash,
-			ExecutionOrder: tx.ExecutionOrder,
-		})
-	}
-
-	return converted
-}
-
-func convertScResults(scrs []*indexerData.ScResult) []*data.BlockDataScResult {
-	converted := make([]*data.BlockDataScResult, 0, len(scrs))
-	for _, scr := range scrs {
-		converted = append(converted, &data.BlockDataScResult{
-			ScResult:         scr,
-			Hash:             scr.Hash,
-			ExecutionOrder:   scr.ExecutionOrder,
-			InitialTxGasUsed: scr.InitialTxGasUsed,
-			InitialTxFee:     scr.InitialTxFee,
-			GasRefunded:      scr.GasRefunded,
-		})
-	}
-
-	return converted
 }
 
 func convertLogs(logs *indexerData.PreparedLogsResults) *data.BlockDataLogs {
@@ -252,24 +171,18 @@ func convertLogs(logs *indexerData.PreparedLogsResults) *data.BlockDataLogs {
 		}
 	}
 
-	dbLogs := make([]*data.BlockDataLog, 0, len(logs.DBLogs))
-	for _, dbLog := range logs.DBLogs {
-		dbLogs = append(dbLogs, &data.BlockDataLog{Logs: dbLog, ID: dbLog.ID})
-	}
-
-	dbEvents := make([]*data.BlockDataEvent, 0, len(logs.DBEvents))
-	for _, event := range logs.DBEvents {
-		dbEvents = append(dbEvents, &data.BlockDataEvent{LogEvent: event, ID: event.ID})
-	}
-
 	converted := &data.BlockDataLogs{
 		PreparedLogsResults: logs,
 		Tokens:              convertTokensHandler(logs.Tokens),
 		TokensSupply:        convertTokensHandler(logs.TokensSupply),
 		Delegators:          delegators,
-		TokensInfo:          convertTokens(logs.TokensInfo),
-		DBLogs:              dbLogs,
-		DBEvents:            dbEvents,
+		TokensInfo:          convertAll(logs.TokensInfo, convertTokenInfo),
+		DBLogs: convertAll(logs.DBLogs, func(dbLog *indexerData.Logs) *data.BlockDataLog {
+			return &data.BlockDataLog{Logs: dbLog, ID: dbLog.ID}
+		}),
+		DBEvents: convertAll(logs.DBEvents, func(event *indexerData.LogEvent) *data.BlockDataEvent {
+			return &data.BlockDataEvent{LogEvent: event, ID: event.ID}
+		}),
 	}
 	if logs.TokenRolesAndProperties != nil {
 		converted.TokenRolesAndProperties = &data.BlockDataTokenRolesAndProperties{
@@ -287,17 +200,33 @@ func convertTokensHandler(tokens indexerData.TokensHandler) []*data.BlockDataTok
 		return make([]*data.BlockDataTokenInfo, 0)
 	}
 
-	return convertTokens(tokens.GetAll())
+	return convertAll(tokens.GetAll(), convertTokenInfo)
 }
 
-func convertTokens(tokens []*indexerData.TokenInfo) []*data.BlockDataTokenInfo {
-	converted := make([]*data.BlockDataTokenInfo, 0, len(tokens))
-	for _, token := range tokens {
-		converted = append(converted, &data.BlockDataTokenInfo{
-			TokenInfo:         token,
-			TransferOwnership: token.TransferOwnership,
-			ChangeToDynamic:   token.ChangeToDynamic,
-		})
+func convertTransaction(tx *indexerData.Transaction) *data.BlockDataTransaction {
+	return &data.BlockDataTransaction{Transaction: tx, Hash: tx.Hash, ExecutionOrder: tx.ExecutionOrder}
+}
+
+func convertScResult(scr *indexerData.ScResult) *data.BlockDataScResult {
+	return &data.BlockDataScResult{
+		ScResult:         scr,
+		Hash:             scr.Hash,
+		ExecutionOrder:   scr.ExecutionOrder,
+		InitialTxGasUsed: scr.InitialTxGasUsed,
+		InitialTxFee:     scr.InitialTxFee,
+		GasRefunded:      scr.GasRefunded,
+	}
+}
+
+func convertTokenInfo(token *indexerData.TokenInfo) *data.BlockDataTokenInfo {
+	return &data.BlockDataTokenInfo{TokenInfo: token, TransferOwnership: token.TransferOwnership, ChangeToDynamic: token.ChangeToDynamic}
+}
+
+// convertAll converts every item, and returns an empty list, not nil, if there are no items
+func convertAll[T any, R any](items []T, convert func(T) R) []R {
+	converted := make([]R, 0, len(items))
+	for _, item := range items {
+		converted = append(converted, convert(item))
 	}
 
 	return converted

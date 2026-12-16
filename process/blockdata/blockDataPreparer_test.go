@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/multiversx/mx-chain-core-go/core/pubkeyConverter"
+	coreData "github.com/multiversx/mx-chain-core-go/data"
 	"github.com/multiversx/mx-chain-core-go/data/alteredAccount"
 	"github.com/multiversx/mx-chain-core-go/data/block"
 	"github.com/multiversx/mx-chain-core-go/data/outport"
@@ -17,7 +18,7 @@ import (
 	"github.com/multiversx/mx-chain-core-go/data/transaction"
 	"github.com/multiversx/mx-chain-core-go/hashing/blake2b"
 	"github.com/multiversx/mx-chain-core-go/marshal"
-	"github.com/multiversx/mx-chain-notifier-go/common"
+	"github.com/multiversx/mx-chain-es-indexer-go/process/dataindexer"
 	"github.com/multiversx/mx-chain-notifier-go/data"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -194,29 +195,27 @@ func checkBlockData(t *testing.T, blockData *data.BlockData, blockHash []byte, t
 	require.Contains(t, message.AlteredAccounts, "erd1")
 }
 
+// createArgsSaveBlockData returns the saved block with the block as received from the node
+func createArgsSaveBlockData(header coreData.HeaderHandler, headerHash []byte, outportBlock *outport.OutportBlock) *data.ArgsSaveBlockData {
+	outportBlock.BlockData.HeaderHash = headerHash
+	outportBlock.NumberOfShards = 3
+
+	return &data.ArgsSaveBlockData{
+		HeaderHash:   headerHash,
+		Header:       header,
+		OutportBlock: outportBlock,
+	}
+}
+
 func TestNewBlockDataPreparer(t *testing.T) {
 	t.Parallel()
 
-	t.Run("nil pub key converter", func(t *testing.T) {
+	t.Run("nil pub key converter, the indexer processors should fail", func(t *testing.T) {
 		args := createMockArgs(t)
 		args.PubKeyConverter = nil
 		preparer, err := NewBlockDataPreparer(args)
 		assert.Nil(t, preparer)
-		assert.Equal(t, ErrNilPubKeyConverter, err)
-	})
-	t.Run("nil hasher", func(t *testing.T) {
-		args := createMockArgs(t)
-		args.Hasher = nil
-		preparer, err := NewBlockDataPreparer(args)
-		assert.Nil(t, preparer)
-		assert.Equal(t, ErrNilHasher, err)
-	})
-	t.Run("nil marshaller", func(t *testing.T) {
-		args := createMockArgs(t)
-		args.Marshaller = nil
-		preparer, err := NewBlockDataPreparer(args)
-		assert.Nil(t, preparer)
-		assert.Equal(t, common.ErrNilMarshaller, err)
+		assert.Equal(t, dataindexer.ErrNilPubkeyConverter, err)
 	})
 	t.Run("should work", func(t *testing.T) {
 		preparer, err := NewBlockDataPreparer(createMockArgs(t))
@@ -238,14 +237,15 @@ func TestBlockDataPreparer_PrepareBlockData(t *testing.T) {
 		txHash := []byte("txHash")
 		miniBlocks, pool := createBlock(txHash)
 
-		blocksData := preparer.PrepareBlockData(&data.ArgsSaveBlockData{
-			HeaderHash:       blockHash,
-			Header:           &block.Header{Round: 7, ShardID: 0},
-			Body:             &block.Body{MiniBlocks: miniBlocks},
-			TransactionsPool: pool,
-			AlteredAccounts:  createAlteredAccounts(),
-			NumberOfShards:   3,
-		})
+		blocksData := preparer.PrepareBlockData(createArgsSaveBlockData(
+			&block.Header{Round: 7, ShardID: 0},
+			blockHash,
+			&outport.OutportBlock{
+				BlockData:       &outport.BlockData{Body: &block.Body{MiniBlocks: miniBlocks}},
+				TransactionPool: pool,
+				AlteredAccounts: createAlteredAccounts(),
+			},
+		))
 
 		require.Len(t, blocksData, 1)
 		checkBlockData(t, blocksData[hex.EncodeToString(blockHash)], blockHash, txHash, 7)
@@ -270,45 +270,65 @@ func TestBlockDataPreparer_PrepareBlockData(t *testing.T) {
 			},
 		}
 
-		blocksData := preparer.PrepareBlockData(&data.ArgsSaveBlockData{
-			HeaderHash: []byte("proposedHash"),
-			Header:     header,
-			Body:       &block.Body{},
-			Results: map[string]*outport.ExecutionResultData{
-				hex.EncodeToString(resultHash): {
-					Body:            &block.Body{MiniBlocks: miniBlocks},
-					TransactionPool: pool,
-					AlteredAccounts: createAlteredAccounts(),
+		blocksData := preparer.PrepareBlockData(createArgsSaveBlockData(
+			header,
+			[]byte("proposedHash"),
+			&outport.OutportBlock{
+				BlockData: &outport.BlockData{
+					Body: &block.Body{},
+					Results: map[string]*outport.ExecutionResultData{
+						hex.EncodeToString(resultHash): {
+							Body:            &block.Body{MiniBlocks: miniBlocks},
+							TransactionPool: pool,
+							AlteredAccounts: createAlteredAccounts(),
+						},
+					},
 				},
+				TransactionPool: &outport.TransactionPool{},
 			},
-			NumberOfShards: 3,
-		})
+		))
 
 		require.Len(t, blocksData, 1)
 		checkBlockData(t, blocksData[hex.EncodeToString(resultHash)], resultHash, txHash, 9)
 	})
 
-	t.Run("nil body and nil pool should not panic", func(t *testing.T) {
+	t.Run("empty block should publish empty lists, not null", func(t *testing.T) {
 		t.Parallel()
 
 		preparer, err := NewBlockDataPreparer(createMockArgs(t))
 		require.Nil(t, err)
 
 		blockHash := []byte("blockHash")
-		blocksData := preparer.PrepareBlockData(&data.ArgsSaveBlockData{
-			HeaderHash: blockHash,
-			Header:     &block.Header{},
-		})
+		blocksData := preparer.PrepareBlockData(createArgsSaveBlockData(
+			&block.Header{},
+			blockHash,
+			&outport.OutportBlock{
+				BlockData:       &outport.BlockData{Body: &block.Body{}},
+				TransactionPool: &outport.TransactionPool{},
+			},
+		))
 
 		blockData := blocksData[hex.EncodeToString(blockHash)]
 		require.NotNil(t, blockData)
 		assert.Empty(t, blockData.Results.Transactions)
 		assert.Empty(t, blockData.Logs.DBEvents)
 
-		// empty lists, not null
 		jsonBytes, err := json.Marshal(blockData)
 		require.Nil(t, err)
 		assert.Contains(t, string(jsonBytes), `"Transactions":[]`)
 		assert.Contains(t, string(jsonBytes), `"DBEvents":[]`)
+	})
+
+	t.Run("payload of the old format, without the outport block, should prepare nothing", func(t *testing.T) {
+		t.Parallel()
+
+		preparer, err := NewBlockDataPreparer(createMockArgs(t))
+		require.Nil(t, err)
+
+		blocksData := preparer.PrepareBlockData(&data.ArgsSaveBlockData{
+			HeaderHash: []byte("blockHash"),
+			Header:     &block.Header{},
+		})
+		assert.Nil(t, blocksData)
 	})
 }
