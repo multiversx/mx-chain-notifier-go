@@ -10,7 +10,7 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/multiversx/mx-chain-communication-go v1.4.0
 	github.com/multiversx/mx-chain-core-go v1.5.1
-	github.com/multiversx/mx-chain-es-indexer-go v1.10.8-0.20261210095033-380c38a189e1
+	github.com/multiversx/mx-chain-es-indexer-go v1.10.8-0.20261216101109-da3c5af5a7f9
 	github.com/multiversx/mx-chain-logger-go v1.2.0
 	github.com/pelletier/go-toml v1.9.5
 	github.com/prometheus/client_model v0.6.2
