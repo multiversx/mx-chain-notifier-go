@@ -110,6 +110,9 @@ func checkArgs(args ArgsRabbitMqPublisher) error {
 	if args.Config.StateAccessesExchange.Type == "" {
 		return fmt.Errorf("%w for StateAccessesExchange", ErrInvalidRabbitMqExchangeType)
 	}
+	if args.Config.BlockDataExchange.Name != "" && args.Config.BlockDataExchange.Type == "" {
+		return fmt.Errorf("%w for BlockDataExchange", ErrInvalidRabbitMqExchangeType)
+	}
 
 	return nil
 }
@@ -143,6 +146,13 @@ func (rp *rabbitMqPublisher) createExchanges() error {
 	err = rp.createExchange(rp.cfg.StateAccessesExchange)
 	if err != nil {
 		return err
+	}
+	// the block data exchange is optional, it is set only if the block data is published
+	if rp.cfg.BlockDataExchange.Name != "" {
+		err = rp.createExchange(rp.cfg.BlockDataExchange)
+		if err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -271,6 +281,26 @@ func (rp *rabbitMqPublisher) PublishStateAccesses(stateAccesses data.BlockStateA
 	return err
 }
 
+// PublishBlockData will publish the block data to rabbitmq
+func (rp *rabbitMqPublisher) PublishBlockData(blockData data.BlockData) error {
+	if rp.cfg.BlockDataExchange.Name == "" {
+		return fmt.Errorf("%w for BlockDataExchange", ErrInvalidRabbitMqExchangeName)
+	}
+
+	blockDataBytes, err := rp.marshaller.Marshal(blockData)
+	if err != nil {
+		log.Error("could not marshal block data", "err", err.Error())
+		return err
+	}
+
+	err = rp.publishFanout(rp.cfg.BlockDataExchange.Name, blockDataBytes)
+	if err != nil {
+		log.Error("failed to publish block data to rabbitMQ", "err", err.Error())
+	}
+
+	return err
+}
+
 // CheckSaveBlockMessages checks that every message of a saved block fits in the max message size,
 // so that the block is rejected before any of its messages is published
 func (rp *rabbitMqPublisher) CheckSaveBlockMessages(messages data.SaveBlockMessages) error {
@@ -283,6 +313,12 @@ func (rp *rabbitMqPublisher) CheckSaveBlockMessages(messages data.SaveBlockMessa
 		{exchange: rp.cfg.BlockScrsExchange.Name, message: messages.Scrs},
 		{exchange: rp.cfg.BlockEventsExchange.Name, message: messages.EventsWithOrder},
 		{exchange: rp.cfg.StateAccessesExchange.Name, message: messages.StateAccesses},
+	}
+	if messages.BlockData != nil {
+		messagesToCheck = append(messagesToCheck, struct {
+			exchange string
+			message  interface{}
+		}{exchange: rp.cfg.BlockDataExchange.Name, message: messages.BlockData})
 	}
 
 	for _, m := range messagesToCheck {

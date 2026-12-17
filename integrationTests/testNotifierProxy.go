@@ -3,12 +3,14 @@ package integrationTests
 import (
 	"github.com/multiversx/mx-chain-core-go/marshal"
 	"github.com/multiversx/mx-chain-notifier-go/api/shared"
+	"github.com/multiversx/mx-chain-notifier-go/common"
 	"github.com/multiversx/mx-chain-notifier-go/config"
 	"github.com/multiversx/mx-chain-notifier-go/disabled"
 	"github.com/multiversx/mx-chain-notifier-go/dispatcher"
 	"github.com/multiversx/mx-chain-notifier-go/dispatcher/hub"
 	"github.com/multiversx/mx-chain-notifier-go/dispatcher/ws"
 	"github.com/multiversx/mx-chain-notifier-go/facade"
+	"github.com/multiversx/mx-chain-notifier-go/factory"
 	"github.com/multiversx/mx-chain-notifier-go/filters"
 	"github.com/multiversx/mx-chain-notifier-go/metrics"
 	"github.com/multiversx/mx-chain-notifier-go/mocks"
@@ -151,12 +153,18 @@ func NewTestNotifierWithRabbitMq(cfg config.MainConfig) (*testNotifier, error) {
 		return nil, err
 	}
 
+	blockDataPreparer, err := factory.CreateBlockDataPreparer(common.MessageQueuePublisherType, cfg)
+	if err != nil {
+		return nil, err
+	}
+
 	argsEventsHandler := process.ArgsEventsHandler{
 		Locker:               locker,
 		Publisher:            publisher,
 		StatusMetricsHandler: statusMetricsHandler,
 		CheckDuplicates:      cfg.General.CheckDuplicates,
 		EventsInterceptor:    eventsInterceptor,
+		BlockDataPreparer:    blockDataPreparer,
 	}
 	eventsHandler, err := process.NewEventsHandler(argsEventsHandler)
 	if err != nil {

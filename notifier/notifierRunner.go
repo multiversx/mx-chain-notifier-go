@@ -68,12 +68,18 @@ func (nr *notifierRunner) Start() error {
 		return err
 	}
 
+	blockDataPreparer, err := factory.CreateBlockDataPreparer(publisherType, nr.configs.MainConfig)
+	if err != nil {
+		return err
+	}
+
 	argsEventsHandler := process.ArgsEventsHandler{
 		CheckDuplicates:      nr.configs.MainConfig.General.CheckDuplicates,
 		Locker:               lockService,
 		Publisher:            publisher,
 		StatusMetricsHandler: statusMetricsHandler,
 		EventsInterceptor:    eventsInterceptor,
+		BlockDataPreparer:    blockDataPreparer,
 	}
 	eventsHandler, err := process.NewEventsHandler(argsEventsHandler)
 	if err != nil {

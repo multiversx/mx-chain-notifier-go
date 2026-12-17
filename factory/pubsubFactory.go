@@ -12,13 +12,18 @@ import (
 // CreatePublisher creates publisher component
 func CreatePublisher(
 	apiType string,
-	config config.MainConfig,
+	cfg config.MainConfig,
 	marshaller marshal.Marshalizer,
 	commonHub dispatcher.Hub,
 ) (process.Publisher, error) {
 	switch apiType {
 	case common.MessageQueuePublisherType:
-		return createRabbitMqPublisher(config.RabbitMQ, marshaller)
+		rabbitConfig := cfg.RabbitMQ
+		if !cfg.BlockData.Enabled {
+			// the block data exchange is declared only if the block data is published
+			rabbitConfig.BlockDataExchange = config.RabbitMQExchangeConfig{}
+		}
+		return createRabbitMqPublisher(rabbitConfig, marshaller)
 	case common.WSPublisherType:
 		return createWSPublisher(commonHub)
 	default:

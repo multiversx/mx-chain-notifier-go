@@ -80,6 +80,7 @@ func (d *eventsPreProcessorV1) SaveBlock(marshalledData []byte) error {
 		StateAccesses:          outportBlock.GetStateAccesses(),
 		StateAccessesForBlock:  outportBlock.GetStateAccessesForBlock(),
 		Results:                executionResults,
+		OutportBlock:           outportBlock,
 	}
 
 	err = d.facade.HandlePushEvents(*saveBlockData)

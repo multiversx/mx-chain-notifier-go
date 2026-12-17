@@ -51,6 +51,8 @@ type ArgsSaveBlockData struct {
 	StateAccesses          map[string]*stateChange.StateAccesses
 	StateAccessesForBlock  map[string]*outport.StateAccessesForBlock
 	Results                map[string]*outport.ExecutionResultData
+	// OutportBlock is the block as received from the node. It is nil for the payloads of the old format
+	OutportBlock *outport.OutportBlock
 }
 
 // OutportBlockDataOld holds the block data that will be received on push events

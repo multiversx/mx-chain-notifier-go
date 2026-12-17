@@ -28,8 +28,16 @@ type Publisher interface {
 	BroadcastBlockEventsWithOrder(event data.BlockEventsWithOrder) error
 	BroadcastScrs(event data.BlockScrs) error
 	BroadcastStateAccesses(events data.BlockStateAccesses) error
+	BroadcastBlockData(blockData data.BlockData) error
 	CheckSaveBlockMessages(messages data.SaveBlockMessages) error
 	Close() error
+	IsInterfaceNil() bool
+}
+
+// BlockDataPreparer defines the behaviour of a component that prepares the data of the executed blocks from a
+// saved block, mapped by the hex encoded block hash
+type BlockDataPreparer interface {
+	PrepareBlockData(args *data.ArgsSaveBlockData) map[string]*data.BlockData
 	IsInterfaceNil() bool
 }
 
@@ -78,6 +86,7 @@ type PublisherHandler interface {
 	PublishScrs(blockScrs data.BlockScrs) error
 	PublishBlockEventsWithOrder(blockTxs data.BlockEventsWithOrder) error
 	PublishStateAccesses(stateAccesses data.BlockStateAccesses) error
+	PublishBlockData(blockData data.BlockData) error
 	CheckSaveBlockMessages(messages data.SaveBlockMessages) error
 	Close() error
 	IsInterfaceNil() bool

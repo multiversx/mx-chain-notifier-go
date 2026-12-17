@@ -12,6 +12,7 @@ type PublisherStub struct {
 	BroadcastScrsCalled                 func(event data.BlockScrs)
 	BroadcastBlockEventsWithOrderCalled func(event data.BlockEventsWithOrder)
 	BroadcastStateAccessesCalled        func(event data.BlockStateAccesses)
+	BroadcastBlockDataCalled            func(blockData data.BlockData) error
 	CheckSaveBlockMessagesCalled        func(messages data.SaveBlockMessages) error
 	CloseCalled                         func() error
 }
@@ -83,6 +84,15 @@ func (ps *PublisherStub) BroadcastBlockEventsWithOrder(event data.BlockEventsWit
 func (ps *PublisherStub) BroadcastStateAccesses(event data.BlockStateAccesses) error {
 	if ps.BroadcastStateAccessesCalled != nil {
 		ps.BroadcastStateAccessesCalled(event)
+	}
+
+	return nil
+}
+
+// BroadcastBlockData -
+func (ps *PublisherStub) BroadcastBlockData(blockData data.BlockData) error {
+	if ps.BroadcastBlockDataCalled != nil {
+		return ps.BroadcastBlockDataCalled(blockData)
 	}
 
 	return nil
