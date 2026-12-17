@@ -133,7 +133,7 @@
     # message is not published, and an error is returned to the observer, which sends it again until
     # the limit is raised. Set it to at most the broker max_message_size (16 MiB by default since
     # rabbitMQ 4.0, 128 MiB before). 0, or a missing value, means no limit is checked by the notifier.
-    MaxMessageSizeInBytes = 16777216
+    MaxMessageSizeInBytes = 67108864
 
     # The exchange which holds all logs and events
     [RabbitMQ.EventsExchange]
